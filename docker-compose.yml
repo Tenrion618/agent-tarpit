@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: agent-tarpit:0.1.0
+    image: agent-tarpit:0.1.1
     container_name: agent-tarpit
     init: true
     restart: unless-stopped

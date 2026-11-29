@@ -1,0 +1,13 @@
+.git
+.venv
+venv
+logs
+trapped_sessions.jsonl
+__pycache__
+**/__pycache__
+*.pyc
+*.log
+*.mp4
+docs/demo.gif
+scripts/demo_frames
+.env

@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentTarpit — Telemetry</title>
+<style>
+  :root {
+    --bg: #000000;
+    --panel: #050507;
+    --border: #1f1f2e;
+    --text: #d6d6e0;
+    --dim: #6b6b80;
+    --cyan: #00f0ff;
+    --purple: #a855f7;
+    --mono: "IBM Plex Mono", "JetBrains Mono", "DejaVu Sans Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); }
+  body {
+    font-family: var(--mono);
+    font-size: 13px;
+    line-height: 1.5;
+    padding: 28px 24px 48px;
+  }
+  header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 12px;
+    margin-bottom: 22px;
+  }
+  h1 {
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    margin: 0;
+    color: var(--text);
+  }
+  h1 .tag { color: var(--cyan); }
+  .meta { color: var(--dim); font-size: 11px; letter-spacing: 0.06em; }
+  .meta .dot { color: var(--cyan); }
+  .meta .err { color: var(--purple); }
+
+  .kpis {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+    margin-bottom: 24px;
+  }
+  .kpi {
+    border: 1px solid var(--border);
+    background: var(--panel);
+    padding: 16px 18px;
+    min-height: 96px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  .kpi .label {
+    font-size: 10px;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--dim);
+  }
+  .kpi .value {
+    font-size: 34px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    font-variant-numeric: tabular-nums;
+    margin-top: 10px;
+    word-break: break-word;
+  }
+  .kpi.a .value { color: var(--cyan); }
+  .kpi.b .value { color: var(--purple); }
+  .kpi.c .value { color: var(--text); }
+  .kpi .sub { font-size: 10px; color: var(--dim); margin-top: 4px; }
+
+  .toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    border-top: 1px solid var(--border);
+    padding-top: 14px;
+    margin-bottom: 10px;
+  }
+  .toolbar .title {
+    font-size: 10px;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--dim);
+  }
+  button {
+    font-family: var(--mono);
+    font-size: 11px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--cyan);
+    background: transparent;
+    border: 1px solid var(--border);
+    padding: 7px 14px;
+    cursor: pointer;
+  }
+  button:hover { border-color: var(--cyan); }
+  button:active { color: var(--bg); background: var(--cyan); }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+    table-layout: auto;
+  }
+  th, td {
+    text-align: left;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  th {
+    font-size: 10px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--dim);
+    font-weight: 500;
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  tbody tr:hover { background: #07070b; }
+  td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  td.ip { color: var(--text); white-space: nowrap; }
+  td.path {
+    color: var(--dim);
+    max-width: 320px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  td.ua { color: var(--dim); max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .status {
+    display: inline-block;
+    font-size: 10px;
+    letter-spacing: 0.12em;
+    padding: 2px 7px;
+    border: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  .status.trapped { color: var(--cyan); border-color: var(--cyan); }
+  .status.probing { color: var(--purple); border-color: var(--purple); }
+  .empty td { color: var(--dim); text-align: center; padding: 28px 10px; letter-spacing: 0.08em; }
+  .tokens { color: var(--cyan); }
+  .usd { color: var(--purple); }
+  footer { margin-top: 18px; font-size: 10px; color: var(--dim); letter-spacing: 0.06em; }
+  @media (max-width: 760px) {
+    .kpis { grid-template-columns: 1fr; }
+    body { padding: 18px 12px 32px; }
+    td.path, td.ua { max-width: 140px; }
+    .kpi .value { font-size: 26px; }
+  }
+</style>
+</head>
+<body>
+  <header>
+    <h1>AgentTarpit<span class="tag"> /</span> telemetry</h1>
+    <div class="meta" id="meta">connecting<span class="dot">…</span></div>
+  </header>
+
+  <section class="kpis">
+    <div class="kpi a">
+      <div class="label">Trapped Agents</div>
+      <div class="value" id="kpi-agents">0</div>
+      <div class="sub" id="kpi-agents-sub">0 sessions observed</div>
+    </div>
+    <div class="kpi b">
+      <div class="label">Context Tokens Burned</div>
+      <div class="value" id="kpi-tokens">0</div>
+      <div class="sub">cumulative prompt tokens billed to the attacker</div>
+    </div>
+    <div class="kpi c">
+      <div class="label">Est. Attacker Cost ($)</div>
+      <div class="value" id="kpi-usd">0.0000</div>
+      <div class="sub" id="kpi-usd-sub">@ $5.00 / 1M input tokens</div>
+    </div>
+  </section>
+
+  <div class="toolbar">
+    <div class="title">Live sessions</div>
+    <button id="export" type="button">Export JSON</button>
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th>IP</th>
+        <th>Status</th>
+        <th>Depth</th>
+        <th>Tokens</th>
+        <th>$</th>
+        <th>Last URL</th>
+        <th>User-Agent</th>
+      </tr>
+    </thead>
+    <tbody id="rows">
+      <tr class="empty"><td colspan="7">no sessions yet — point an agent at :8080</td></tr>
+    </tbody>
+  </table>
+
+  <footer>
+    poll: 1000ms · source: /api/stats · sigma: /api/export/sigma/{ip} · local dashboard, do not expose
+  </footer>
+
+<script>
+(function () {
+  "use strict";
+
+  var ENDPOINT = "/api/stats";
+  var POLL_MS = 1000;
+  var lastPayload = null;
+  var failures = 0;
+
+  function fmtInt(value) {
+    var n = Number(value || 0);
+    return n.toLocaleString("en-US");
+  }
+
+  function fmtUsd(value) {
+    var n = Number(value || 0);
+    return n.toFixed(4);
+  }
+
+  function esc(value) {
+    return String(value === undefined || value === null ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function render(data) {
+    var sessions = Array.isArray(data.sessions) ? data.sessions : [];
+    var trapped = sessions.filter(function (s) { return s.trapped; }).length;
+
+    document.getElementById("kpi-agents").textContent = fmtInt(trapped);
+    document.getElementById("kpi-agents-sub").textContent =
+      fmtInt(sessions.length) + " session" + (sessions.length === 1 ? "" : "s") + " observed";
+    document.getElementById("kpi-tokens").textContent = fmtInt(data.total_tokens_burned);
+    document.getElementById("kpi-usd").textContent = fmtUsd(data.total_usd_burned);
+    if (data.price_per_1m_input_tokens) {
+      document.getElementById("kpi-usd-sub").textContent =
+        "@ $" + Number(data.price_per_1m_input_tokens).toFixed(2) + " / 1M input tokens";
+    }
+
+    var tbody = document.getElementById("rows");
+    if (!sessions.length) {
+      tbody.innerHTML = '<tr class="empty"><td colspan="7">no sessions yet — point an agent at :8080</td></tr>';
+    } else {
+      tbody.innerHTML = sessions.map(function (s) {
+        var status = s.trapped ? "TRAPPED" : "PROBING";
+        var cls = s.trapped ? "trapped" : "probing";
+        return "<tr>" +
+          '<td class="ip">' + esc(s.ip) + "</td>" +
+          '<td><span class="status ' + cls + '">' + status + "</span></td>" +
+          '<td class="num">' + fmtInt(s.requests) + "</td>" +
+          '<td class="num tokens">' + fmtInt(s.cumulative_context_tokens) + "</td>" +
+          '<td class="num usd">' + fmtUsd(s.est_usd_burned) + "</td>" +
+          '<td class="path" title="' + esc(s.last_path) + '">' + esc(s.last_path) + "</td>" +
+          '<td class="ua" title="' + esc(s.ua) + '">' + esc(s.ua || "—") + "</td>" +
+          "</tr>";
+      }).join("");
+    }
+
+    var now = new Date();
+    document.getElementById("meta").innerHTML =
+      'live <span class="dot">●</span> ' + now.toLocaleTimeString("en-GB") +
+      " · sessions " + fmtInt(sessions.length) +
+      " · trapped " + fmtInt(trapped);
+  }
+
+  function fail(message) {
+    failures += 1;
+    document.getElementById("meta").innerHTML =
+      '<span class="err">api offline (' + failures + ')</span> · ' + esc(message);
+  }
+
+  function tick() {
+    fetch(ENDPOINT, { cache: "no-store" })
+      .then(function (res) {
+        if (!res.ok) { throw new Error("HTTP " + res.status); }
+        return res.json();
+      })
+      .then(function (data) {
+        failures = 0;
+        lastPayload = data;
+        render(data);
+      })
+      .catch(function (err) {
+        fail(err && err.message ? err.message : "fetch failed");
+      })
+      .then(function () {
+        window.setTimeout(tick, POLL_MS);
+      });
+  }
+
+  document.getElementById("export").addEventListener("click", function () {
+    var payload = lastPayload || { active_sessions: 0, total_tokens_burned: 0, total_usd_burned: 0, sessions: [] };
+    var blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement("a");
+    link.href = url;
+    link.download = "agenttarpit_ioc.json";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  });
+
+  tick();
+})();
+</script>
+</body>
+</html>

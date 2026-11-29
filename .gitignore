@@ -1,0 +1,30 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+
+# Runtime artefacts
+logs/*
+!logs/.gitkeep
+trapped_sessions.jsonl
+*.log
+
+# Media: keep docs/demo.gif, ignore raw captures
+*.mp4
+*.mkv
+!docs/demo.gif
+
+# Local config
+.env
+.env.*
+!.env.example
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store

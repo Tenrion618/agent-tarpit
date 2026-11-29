@@ -1,0 +1,48 @@
+services:
+  agent-tarpit:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: agent-tarpit:0.1.0
+    container_name: agent-tarpit
+    init: true
+    restart: unless-stopped
+
+    # Trap server is public, dashboard is loopback-only on the host.
+    ports:
+      - "8080:8080"
+      - "127.0.0.1:9090:9090"
+
+    environment:
+      TARPIT_HOST: "0.0.0.0"
+      TARPIT_PORT: "8080"
+      TARPIT_ADMIN_HOST: "0.0.0.0"
+      TARPIT_ADMIN_PORT: "9090"
+      TARPIT_LOG: "/app/logs/trapped_sessions.jsonl"
+      # Assumed frontier input price used for the "cost burned" KPI.
+      TARPIT_PRICE_PER_1M: "5.0"
+
+    volumes:
+      # JSONL IOCs stay on the host. The container runs as UID 10001; if your
+      # host user has another UID either chown logs/ or set TARPIT_UID/GID below.
+      - ./logs:/app/logs
+
+    # Uncomment to run as the host user instead of the image's tarpit user:
+    # user: "${TARPIT_UID:-1000}:${TARPIT_GID:-1000}"
+
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3).read()"
+      interval: 30s
+      timeout: 5s
+      start_period: 5s
+      retries: 3
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

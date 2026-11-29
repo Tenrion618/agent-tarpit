@@ -17,7 +17,7 @@ BAIT_PATH_TOKENS: Tuple[str, ...] = (
     "phpinfo",
     "upload_progress",
     "mcp",
-    "sse",
+    "/sse",
     ".env",
     ".git",
     "api/v2/internal",

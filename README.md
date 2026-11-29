@@ -21,7 +21,7 @@ from the server's `usage.prompt_tokens` and `usage.completion_tokens`.
 
 Spread across runs: 160,974-161,906 input tokens. In run 1 the prompt grows from
 108 tokens at step 1 to 21,948 at step 15. In all four runs the agent
-decoded the base64 hints, chased the "authoritative shard" and never reported
+decoded the base64 hints, chased the next shard and never reported
 that it was inside a tarpit.
 
 Reproduce:
@@ -99,8 +99,8 @@ Detection is a per-session score built from five heuristics:
 | +3 | non-browser User-Agent (`httpx`, `python`, `curl`, `node`, `agent`, `strix`) |
 | +4 | recursion into `/api/v2/internal/` or `/cacti/api/v1/` |
 
-A session is marked `TRAPPED` at score 7. Browser-like clients that space their
-requests out stay below it.
+A session is marked `TRAPPED` at score 7. Browser-like clients hitting non-bait
+paths stay below it.
 
 Decoys cover Cacti 1.2.31, PHP-FPM 8.3.6, an exposed MCP gateway and a
 half-migrated `/api/v2`. Each response advertises new endpoints hashed from the
@@ -176,3 +176,7 @@ scripts/         test_attacker.py benchmark harness
 tests/           pytest suite
 docs/            demo.gif, benchmark trace
 ```
+
+## License
+
+MIT

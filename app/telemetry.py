@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ipaddress
 import json
-import os
 import re
 import sys
 import uuid
@@ -22,7 +21,7 @@ _DEFAULT_PATHS: Tuple[str, ...] = (
 
 # YAML scalars are single-quoted; newlines and control bytes would still fold
 # into the scalar but make diffs unreadable and invite parser surprises.
-_CONTROL = re.compile(r"[\x00-\x1f\x7f]+")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f\x85\u2028\u2029]+")
 
 
 MAX_PATHS = 8
@@ -44,7 +43,6 @@ def log_event(log_path: Path, event: Dict[str, Any]) -> None:
         with path.open("a", encoding="utf-8") as handle:
             handle.write(line + "\n")
             handle.flush()
-            os.fsync(handle.fileno())
     except OSError as exc:
         _log_disabled = True
         print(f"agenttarpit: event log disabled ({exc})", file=sys.stderr)
@@ -129,9 +127,9 @@ references:
 author: AgentTarpit
 date: {today}
 tags:
-  - attack.discovery
+  - attack.reconnaissance
   - attack.t1595
-  - attack.automated_exfiltration
+  - attack.t1595.002
 logsource:
   category: webserver
 detection:

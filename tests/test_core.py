@@ -241,6 +241,18 @@ def test_sigma_paths_are_single_line_scalars():
     assert parsed["detection"]["condition"].startswith("selection_ip")
 
 
+def test_sigma_strips_unicode_line_separators():
+    rule = telemetry.build_sigma_rule("203.0.113.7", ["/a\u2028b\x85c\u2029d"], "ua")
+    parsed = yaml.safe_load(rule)
+    path = parsed["detection"]["selection_paths"]["cs-uri-stem|contains"][0]
+    assert path == "/a b c d"
+    assert parsed["tags"] == [
+        "attack.reconnaissance",
+        "attack.t1595",
+        "attack.t1595.002",
+    ]
+
+
 def test_sigma_excludes_non_ip_characters_from_title():
     rule = telemetry.build_sigma_rule("1.2.3.4\nstatus: stable", ["/x"], "")
     parsed = yaml.safe_load(rule)
@@ -325,6 +337,19 @@ def test_detector_scores_browser_like_client_low():
     assert score == 0
     assert not is_trapped(score)
     assert reasons == []
+
+
+def test_detector_bait_tokens_require_path_segment():
+    session = FakeSession()
+    asset_score, asset_reasons = score_request(
+        session, {"user-agent": "python-httpx"}, "/assets/app.js", 1001.0
+    )
+    gateway_score, gateway_reasons = score_request(
+        session, {"user-agent": "python-httpx"}, "/events/sse", 1002.0
+    )
+    assert not any(reason.startswith("bait_path") for reason in asset_reasons)
+    assert "bait_path:/sse" in gateway_reasons
+    assert gateway_score > asset_score
 
 
 def test_detector_traps_agent():

@@ -377,7 +377,7 @@ async def run_servers() -> None:
         access_log=False,
     )
 
-    console.print("[bold cyan]AgentTarpit v0.1.1[/bold cyan]")
+    console.print("[bold cyan]AgentTarpit v0.1.2[/bold cyan]")
     console.print(f"  Trap Server (public) : [bold]http://{TRAP_HOST}:{TRAP_PORT}[/bold]")
     console.print(
         f"  Dashboard (local)    : [bold]http://{ADMIN_HOST}:{ADMIN_PORT}[/bold] "

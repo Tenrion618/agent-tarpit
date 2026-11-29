@@ -1,4 +1,4 @@
-FROM python:3.12-slim AS runtime
+FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -15,6 +15,7 @@ RUN pip install --no-cache-dir -r /app/requirements.txt
 # Application code and the static dashboard.
 COPY app /app/app
 COPY dashboard /app/dashboard
+COPY LICENSE /app/LICENSE
 
 # Non-root runtime user. UID is fixed so bind-mounted logs can be pre-owned.
 RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin tarpit \

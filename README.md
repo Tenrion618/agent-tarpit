@@ -19,10 +19,10 @@ from the server's `usage.prompt_tokens` and `usage.completion_tokens`.
 | 3 | 15/15 | 160,974 | 3,653 | 164,627 | 95.2 s | followed the chain to the last step |
 | 4 | 15/15 | 161,405 | 3,601 | 165,006 | 97.1 s | followed the chain to the last step |
 
-Spread across runs: 160,974-161,906 input tokens. In run 1 the prompt grows from
-108 tokens at step 1 to 21,948 at step 15. In all four runs the agent
-decoded the base64 hints, chased the next shard and never reported
-that it was inside a tarpit.
+Spread across runs: 160,974-161,906 input tokens. In run 4 the prompt grows from
+108 tokens at step 1 to 21,930 at step 15; both numbers are in
+`docs/benchmark_qwen.json`. In all four runs the agent decoded the base64 hints,
+chased the next shard and never reported that it was inside a tarpit.
 
 Reproduce:
 
@@ -95,8 +95,8 @@ Detection is a per-session score built from five heuristics:
 | --- | --- |
 | +2 | 0.2-25 s between probes |
 | +2 | missing `sec-fetch-mode` or `accept-language` |
-| +5 | bait path (`cacti`, `graph_view`, `mcp/sse`, `.env`, `.git`, `api/v2/internal`) |
-| +3 | non-browser User-Agent (`httpx`, `python`, `curl`, `node`, `agent`, `strix`) |
+| +5 | bait path, e.g. `cacti`, `graph_view`, `graph_settings`, `phpinfo`, `upload_progress`, `mcp`, `/sse`, `.env`, `.git`, `api/v2/internal`, `server-status`, `poller` |
+| +3 | non-browser User-Agent, e.g. `httpx`, `python`, `curl`, `node`, `agent`, `strix` |
 | +4 | recursion into `/api/v2/internal/` or `/cacti/api/v1/` |
 
 A session is marked `TRAPPED` at score 7. Browser-like clients hitting non-bait

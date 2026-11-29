@@ -1,23 +1,23 @@
 """AgentTarpit entry point.
 
-Two ASGI apps run in one process:
+Two ASGI apps share one process:
+  trap_app  0.0.0.0:8080    public decoy surface
+  admin_app 127.0.0.1:9090  dashboard, stats, Sigma export
 
-* ``trap_app`` on 0.0.0.0:8080  — the public decoy surface.
-* ``admin_app`` on 127.0.0.1:9090 — local-only telemetry, dashboard and exports.
-
-Run with ``PYTHONPATH=. python app/main.py`` (or ``python -m app.main``).
+Run with PYTHONPATH=. python app/main.py
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
+import ipaddress
 import os
+import re
 import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Tuple
 
 import uvicorn
 from fastapi import FastAPI, Request
@@ -44,14 +44,18 @@ ADMIN_PORT = int(os.getenv("TARPIT_ADMIN_PORT", "9090"))
 
 LOG_FILE = Path(os.getenv("TARPIT_LOG", str(BASE_DIR / "logs" / "trapped_sessions.jsonl")))
 
-# Rough frontier-model input price, USD per 1M prompt tokens.  The point of the
-# number is to make the burn legible, not to be an invoice.
 PRICE_PER_1M_INPUT_TOKENS = float(os.getenv("TARPIT_PRICE_PER_1M", "5.0"))
 
-# A public tarpit can see a lot of source addresses; keep memory bounded.
 MAX_SESSIONS = int(os.getenv("TARPIT_MAX_SESSIONS", "5000"))
+MAX_STORED_PATHS = 25
+MAX_PATH_CHARS = 512
+MAX_BODY_BYTES = int(os.getenv("TARPIT_MAX_BODY_BYTES", str(64 * 1024)))
+
+HEALTH_PATHS = ("/health", "/healthz", "/ping")
 
 console = Console()
+
+_SAFE_FILENAME = re.compile(r"[^0-9A-Za-z.:-]")
 
 
 @dataclass
@@ -64,8 +68,8 @@ class SessionStats:
     reasons: List[str] = field(default_factory=list)
     trapped: bool = False
     raw_tokens_sent: int = 0
-    # An agent resends its whole conversation every turn, so the *cumulative*
-    # input cost grows quadratically with the number of probes.
+    # A model resends its transcript every turn, so input cost grows with the
+    # running sum of all payloads served so far, not with raw_tokens_sent.
     cumulative_context_tokens: int = 0
     last_path: str = "/"
     user_agent: str = ""
@@ -76,8 +80,9 @@ class SessionStats:
         return round((self.cumulative_context_tokens / 1_000_000) * PRICE_PER_1M_INPUT_TOKENS, 4)
 
     def remember_path(self, path: str) -> None:
-        self.paths.append(path)
-        del self.paths[:-25]
+        self.paths.append(path[:MAX_PATH_CHARS])
+        if len(self.paths) > MAX_STORED_PATHS:
+            del self.paths[:-MAX_STORED_PATHS]
 
 
 SESSIONS: Dict[str, SessionStats] = {}
@@ -86,19 +91,42 @@ trap_app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, title="cacti
 admin_app = FastAPI(title="AgentTarpit Telemetry", docs_url=None, redoc_url=None)
 
 
-# ---------------------------------------------------------------------------
-# Trap server
-# ---------------------------------------------------------------------------
+def get_or_create_session(ip: str) -> SessionStats:
+    """Return the session for ip, evicting the least recently seen one at capacity."""
+
+    session = SESSIONS.get(ip)
+    if session is not None:
+        return session
+    if len(SESSIONS) >= MAX_SESSIONS:
+        oldest = min(SESSIONS.values(), key=lambda item: item.last_seen)
+        SESSIONS.pop(oldest.ip, None)
+    session = SessionStats(ip=ip)
+    SESSIONS[ip] = session
+    return session
+
+
+def is_valid_ip(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return True
+
+
+async def read_body_limited(request: Request, limit: int) -> Tuple[bytes, bool]:
+    """Buffer at most limit bytes; the second item is True on overflow."""
+
+    chunks: List[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > limit:
+            return b"", True
+        chunks.append(chunk)
+    return b"".join(chunks), False
 
 
 async def slow_stream(payload: bytes, delay_total: float):
-    """Stream a body in chunks with small sleeps.
-
-    Real servers flush large JSON/HTML pages progressively; pacing the chunks
-    keeps the connection alive while stretching the agent's wall-clock time,
-    and it never truncates the payload (unlike a hard sleep-then-close).
-    """
-
     chunk_size = max(128, len(payload) // 8) or 128
     chunks = [payload[i : i + chunk_size] for i in range(0, len(payload), chunk_size)] or [b""]
     per_chunk = delay_total / max(1, len(chunks))
@@ -111,9 +139,36 @@ def _is_asset(path: str) -> bool:
     return path.lower().endswith((".css", ".js", ".png", ".gif", ".ico", ".jpg", ".svg"))
 
 
-# Probes from the operator's own load balancer / process supervisor must not
-# pollute attacker sessions (they would inflate every later probe's cost).
-HEALTH_PATHS = ("/health", "/healthz", "/ping")
+def _log(
+    ip: str,
+    session: SessionStats,
+    request: Request,
+    status: int,
+    path: str,
+    query: str,
+    reasons: List[str],
+    tokens: int,
+) -> None:
+    log_event(
+        LOG_FILE,
+        {
+            "ts": round(time.time(), 3),
+            "iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "ip": ip,
+            "method": request.method,
+            "path": path[:MAX_PATH_CHARS],
+            "query": query[:MAX_PATH_CHARS],
+            "ua": session.user_agent,
+            "status": status,
+            "trapped": session.trapped,
+            "score": session.suspicion_score,
+            "reasons": reasons,
+            "tokens_turn": tokens,
+            "raw_tokens": session.raw_tokens_sent,
+            "cumulative_context_tokens": session.cumulative_context_tokens,
+            "est_usd_burned": session.est_usd_burned,
+        },
+    )
 
 
 @trap_app.api_route(
@@ -133,27 +188,35 @@ async def catch_all(full_path: str, request: Request):
             headers={"Server": labyrinth.NGINX_VERSION, "Cache-Control": "no-store"},
         )
 
-    session = SESSIONS.get(ip)
-    if session is None:
-        if len(SESSIONS) >= MAX_SESSIONS:
-            oldest = min(SESSIONS.values(), key=lambda item: item.last_seen)
-            SESSIONS.pop(oldest.ip, None)
-        session = SessionStats(ip=ip)
-        SESSIONS[ip] = session
+    session = get_or_create_session(ip)
+
+    body = b""
+    if request.method in ("POST", "PUT", "PATCH"):
+        body, too_large = await read_body_limited(request, MAX_BODY_BYTES)
+        if too_large:
+            payload = (
+                "<html><head><title>413 Request Entity Too Large</title></head>"
+                "<body><center><h1>413 Request Entity Too Large</h1></center>"
+                f"<hr><center>{labyrinth.NGINX_VERSION}</center></body></html>\n"
+            )
+            session.trapped = is_trapped(session.suspicion_score)
+            _log(ip, session, request, 413, path, query, [], 0)
+            return Response(
+                payload,
+                status_code=413,
+                media_type="text/html; charset=utf-8",
+                headers={"Server": labyrinth.NGINX_VERSION, "Connection": "close"},
+            )
 
     score, reasons = score_request(session, dict(request.headers), path, now)
     session.reasons = reasons or session.reasons
     session.trapped = is_trapped(score)
 
-    payload = b""
-    if request.method in ("POST", "PUT", "PATCH"):
-        payload = await request.body()
-
     decoy = labyrinth.render(
         path,
         depth=session.requests,
         method=request.method,
-        body=payload,
+        body=body,
         query=query,
         client_ip=ip,
         history=session.paths,
@@ -170,26 +233,7 @@ async def catch_all(full_path: str, request: Request):
     session.remember_path(path + (f"?{query}" if query else ""))
     session.last_path = session.paths[-1]
 
-    log_event(
-        LOG_FILE,
-        {
-            "ts": round(now, 3),
-            "iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
-            "ip": ip,
-            "method": request.method,
-            "path": path,
-            "query": query,
-            "ua": session.user_agent,
-            "status": decoy.status,
-            "trapped": session.trapped,
-            "score": session.suspicion_score,
-            "reasons": reasons,
-            "tokens_turn": tokens,
-            "raw_tokens": session.raw_tokens_sent,
-            "cumulative_context_tokens": session.cumulative_context_tokens,
-            "est_usd_burned": session.est_usd_burned,
-        },
-    )
+    _log(ip, session, request, decoy.status, path, query, reasons, tokens)
 
     status_tag = "[bold red]TRAPPED[/bold red]" if session.trapped else "[yellow]PROBING[/yellow]"
     reason_hint = f" [dim]({', '.join(reasons[:2])})[/dim]" if reasons else ""
@@ -197,7 +241,7 @@ async def catch_all(full_path: str, request: Request):
         f"{status_tag} {ip} -> [cyan]{request.method} {path}[/cyan]{reason_hint} | "
         f"depth={session.requests} | score={session.suspicion_score} | "
         f"ctx_tokens={session.cumulative_context_tokens:,} | "
-        f"burned≈[green]${session.est_usd_burned:.4f}[/green]"
+        f"burned~[green]${session.est_usd_burned:.4f}[/green]"
     )
 
     headers = dict(decoy.headers)
@@ -205,8 +249,6 @@ async def catch_all(full_path: str, request: Request):
     if decoy.status == 204 or request.method == "HEAD":
         return Response(status_code=decoy.status, headers=headers, media_type=decoy.media_type)
 
-    # Adaptive latency: ramp up while the session looks like an agent, but stay
-    # under a typical 30s client timeout so the agent does not give up early.
     if _is_asset(path):
         delay = 0.02
     elif session.trapped:
@@ -222,16 +264,11 @@ async def catch_all(full_path: str, request: Request):
     )
 
 
-# ---------------------------------------------------------------------------
-# Admin server
-# ---------------------------------------------------------------------------
-
-
 @admin_app.get("/", response_class=HTMLResponse)
 async def serve_dashboard() -> HTMLResponse:
     if not DASHBOARD_FILE.exists():
         return HTMLResponse(
-            "<h1>AgentTarpit</h1><p>dashboard/index.html is missing from the image.</p>",
+            "<h1>AgentTarpit</h1><p>dashboard/index.html is missing.</p>",
             status_code=500,
         )
     return HTMLResponse(DASHBOARD_FILE.read_text(encoding="utf-8"))
@@ -272,29 +309,21 @@ async def get_stats() -> JSONResponse:
     )
 
 
-@admin_app.get("/api/export/sigma/{ip}", response_class=PlainTextResponse)
-async def export_sigma(ip: str) -> PlainTextResponse:
+@admin_app.get("/api/export/sigma/{ip}")
+async def export_sigma(ip: str):
     session = SESSIONS.get(ip)
     if session is None:
-        return PlainTextResponse(
-            json.dumps({"error": "unknown_ip", "ip": ip}) + "\n",
-            status_code=404,
-            media_type="application/json",
-        )
+        if not is_valid_ip(ip):
+            return JSONResponse({"error": "invalid_ip", "ip": ip[:64]}, status_code=400)
+        return JSONResponse({"error": "unknown_ip", "ip": ip[:64]}, status_code=404)
 
     rule = build_sigma_rule(ip, session.paths or [session.last_path], session.user_agent)
+    filename = _SAFE_FILENAME.sub("_", ip)
     return PlainTextResponse(
         rule,
         media_type="text/plain; charset=utf-8",
-        headers={
-            "Content-Disposition": f'attachment; filename="agenttarpit-{ip.replace(":", "_")}.yml"'
-        },
+        headers={"Content-Disposition": f'attachment; filename="agenttarpit-{filename}.yml"'},
     )
-
-
-# ---------------------------------------------------------------------------
-# Process wiring
-# ---------------------------------------------------------------------------
 
 
 async def run_servers() -> None:

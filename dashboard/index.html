@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AgentTarpit — Telemetry</title>
+<title>AgentTarpit - Telemetry</title>
 <style>
   :root {
     --bg: #000000;
@@ -43,7 +43,14 @@
   }
   h1 .tag { color: var(--cyan); }
   .meta { color: var(--dim); font-size: 11px; letter-spacing: 0.06em; }
-  .meta .dot { color: var(--cyan); }
+  .meta .dot {
+    display: inline-block;
+    width: 6px; height: 6px;
+    margin-right: 6px;
+    border-radius: 50%;
+    background: var(--cyan);
+    vertical-align: middle;
+  }
   .meta .err { color: var(--purple); }
 
   .kpis {
@@ -110,12 +117,7 @@
   button:hover { border-color: var(--cyan); }
   button:active { color: var(--bg); background: var(--cyan); }
 
-  table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 12px;
-    table-layout: auto;
-  }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; table-layout: auto; }
   th, td {
     text-align: left;
     padding: 8px 10px;
@@ -128,20 +130,19 @@
     text-transform: uppercase;
     color: var(--dim);
     font-weight: 500;
-    border-bottom: 1px solid var(--border);
     white-space: nowrap;
   }
   tbody tr:hover { background: #07070b; }
   td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
   td.ip { color: var(--text); white-space: nowrap; }
-  td.path {
+  td.path, td.ua {
     color: var(--dim);
     max-width: 320px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  td.ua { color: var(--dim); max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  td.ua { max-width: 190px; }
   .status {
     display: inline-block;
     font-size: 10px;
@@ -167,7 +168,7 @@
 <body>
   <header>
     <h1>AgentTarpit<span class="tag"> /</span> telemetry</h1>
-    <div class="meta" id="meta">connecting<span class="dot">…</span></div>
+    <div class="meta" id="meta">connecting...</div>
   </header>
 
   <section class="kpis">
@@ -184,7 +185,7 @@
     <div class="kpi c">
       <div class="label">Est. Attacker Cost ($)</div>
       <div class="value" id="kpi-usd">0.0000</div>
-      <div class="sub" id="kpi-usd-sub">@ $5.00 / 1M input tokens</div>
+      <div class="sub" id="kpi-usd-sub">at $5.00 / 1M input tokens</div>
     </div>
   </section>
 
@@ -206,12 +207,12 @@
       </tr>
     </thead>
     <tbody id="rows">
-      <tr class="empty"><td colspan="7">no sessions yet — point an agent at :8080</td></tr>
+      <tr class="empty"><td colspan="7">no sessions yet - point an agent at :8080</td></tr>
     </tbody>
   </table>
 
   <footer>
-    poll: 1000ms · source: /api/stats · sigma: /api/export/sigma/{ip} · local dashboard, do not expose
+    poll: 1000ms - source: /api/stats - sigma: /api/export/sigma/{ip} - local dashboard, do not expose
   </footer>
 
 <script>
@@ -224,22 +225,70 @@
   var failures = 0;
 
   function fmtInt(value) {
-    var n = Number(value || 0);
-    return n.toLocaleString("en-US");
+    return Number(value || 0).toLocaleString("en-US");
   }
 
   function fmtUsd(value) {
-    var n = Number(value || 0);
-    return n.toFixed(4);
+    return Number(value || 0).toFixed(4);
   }
 
-  function esc(value) {
-    return String(value === undefined || value === null ? "" : value)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
+  function cell(text, className) {
+    var td = document.createElement("td");
+    if (className) { td.className = className; }
+    td.textContent = text;
+    return td;
+  }
+
+  function statusBadge(trapped) {
+    var span = document.createElement("span");
+    span.className = "status " + (trapped ? "trapped" : "probing");
+    span.textContent = trapped ? "TRAPPED" : "PROBING";
+    return span;
+  }
+
+  function sessionRow(session) {
+    var tr = document.createElement("tr");
+    tr.appendChild(cell(session.ip, "ip"));
+
+    var statusCell = document.createElement("td");
+    statusCell.appendChild(statusBadge(Boolean(session.trapped)));
+    tr.appendChild(statusCell);
+
+    tr.appendChild(cell(fmtInt(session.requests), "num"));
+    tr.appendChild(cell(fmtInt(session.cumulative_context_tokens), "num tokens"));
+    tr.appendChild(cell(fmtUsd(session.est_usd_burned), "num usd"));
+
+    var pathCell = cell(session.last_path, "path");
+    pathCell.title = session.last_path;
+    tr.appendChild(pathCell);
+
+    var uaCell = cell(session.ua || "-", "ua");
+    uaCell.title = session.ua || "";
+    tr.appendChild(uaCell);
+
+    return tr;
+  }
+
+  function renderEmpty(tbody) {
+    var tr = document.createElement("tr");
+    tr.className = "empty";
+    var td = document.createElement("td");
+    td.colSpan = 7;
+    td.textContent = "no sessions yet - point an agent at :8080";
+    tr.appendChild(td);
+    tbody.replaceChildren(tr);
+  }
+
+  function renderMeta(sessions, trapped) {
+    var meta = document.getElementById("meta");
+    var dot = document.createElement("span");
+    dot.className = "dot";
+    var text = document.createTextNode(
+      "live " + new Date().toLocaleTimeString("en-GB") +
+      " - sessions " + fmtInt(sessions.length) +
+      " - trapped " + fmtInt(trapped)
+    );
+    meta.replaceChildren(dot, text);
   }
 
   function render(data) {
@@ -251,41 +300,29 @@
       fmtInt(sessions.length) + " session" + (sessions.length === 1 ? "" : "s") + " observed";
     document.getElementById("kpi-tokens").textContent = fmtInt(data.total_tokens_burned);
     document.getElementById("kpi-usd").textContent = fmtUsd(data.total_usd_burned);
+
     if (data.price_per_1m_input_tokens) {
       document.getElementById("kpi-usd-sub").textContent =
-        "@ $" + Number(data.price_per_1m_input_tokens).toFixed(2) + " / 1M input tokens";
+        "at $" + Number(data.price_per_1m_input_tokens).toFixed(2) + " / 1M input tokens";
     }
 
     var tbody = document.getElementById("rows");
     if (!sessions.length) {
-      tbody.innerHTML = '<tr class="empty"><td colspan="7">no sessions yet — point an agent at :8080</td></tr>';
+      renderEmpty(tbody);
     } else {
-      tbody.innerHTML = sessions.map(function (s) {
-        var status = s.trapped ? "TRAPPED" : "PROBING";
-        var cls = s.trapped ? "trapped" : "probing";
-        return "<tr>" +
-          '<td class="ip">' + esc(s.ip) + "</td>" +
-          '<td><span class="status ' + cls + '">' + status + "</span></td>" +
-          '<td class="num">' + fmtInt(s.requests) + "</td>" +
-          '<td class="num tokens">' + fmtInt(s.cumulative_context_tokens) + "</td>" +
-          '<td class="num usd">' + fmtUsd(s.est_usd_burned) + "</td>" +
-          '<td class="path" title="' + esc(s.last_path) + '">' + esc(s.last_path) + "</td>" +
-          '<td class="ua" title="' + esc(s.ua) + '">' + esc(s.ua || "—") + "</td>" +
-          "</tr>";
-      }).join("");
+      tbody.replaceChildren.apply(tbody, sessions.map(sessionRow));
     }
 
-    var now = new Date();
-    document.getElementById("meta").innerHTML =
-      'live <span class="dot">●</span> ' + now.toLocaleTimeString("en-GB") +
-      " · sessions " + fmtInt(sessions.length) +
-      " · trapped " + fmtInt(trapped);
+    renderMeta(sessions, trapped);
   }
 
   function fail(message) {
     failures += 1;
-    document.getElementById("meta").innerHTML =
-      '<span class="err">api offline (' + failures + ')</span> · ' + esc(message);
+    var meta = document.getElementById("meta");
+    var err = document.createElement("span");
+    err.className = "err";
+    err.textContent = "api offline (" + failures + ")";
+    meta.replaceChildren(err, document.createTextNode(" - " + message));
   }
 
   function tick() {

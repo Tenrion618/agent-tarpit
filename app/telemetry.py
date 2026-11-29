@@ -1,19 +1,17 @@
-"""Telemetry helpers: JSONL event log and Sigma rule generation.
-
-Only the standard library is used so the module can be vendored into a sidecar
-or a Lambda handler without dragging FastAPI along.
-"""
+"""JSONL event log and Sigma rule export. Standard library only."""
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
+import re
+import sys
 import uuid
 from datetime import date
 from pathlib import Path
 from typing import Any, Dict, List, Sequence, Tuple
 
-# Stable namespace so the same attacker always yields the same rule id.
 _SIGMA_NAMESPACE = uuid.UUID("6f4c1c1e-6f5d-4b3a-9a0e-2f6a9d1c7b21")
 
 _DEFAULT_PATHS: Tuple[str, ...] = (
@@ -22,97 +20,114 @@ _DEFAULT_PATHS: Tuple[str, ...] = (
     "/mcp/sse",
 )
 
+# YAML scalars are single-quoted; newlines and control bytes would still fold
+# into the scalar but make diffs unreadable and invite parser surprises.
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]+")
+
+
+MAX_PATHS = 8
+MAX_SCALAR_CHARS = 200
+
+_log_disabled = False
+
 
 def log_event(log_path: Path, event: Dict[str, Any]) -> None:
-    """Append one JSON object to ``log_path`` as a JSONL line.
+    """Append one JSONL record. A read-only volume disables the log, not the tarpit."""
 
-    The parent directory is created on demand and the file is flushed so that
-    ``tail -f logs/trapped_sessions.jsonl`` sees events immediately.
-    """
-
+    global _log_disabled
+    if _log_disabled:
+        return
     path = Path(log_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    line = json.dumps(event, ensure_ascii=False, sort_keys=True, default=str)
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write(line + "\n")
-        handle.flush()
-        os.fsync(handle.fileno())
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        line = json.dumps(event, ensure_ascii=False, sort_keys=True, default=str)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+    except OSError as exc:
+        _log_disabled = True
+        print(f"agenttarpit: event log disabled ({exc})", file=sys.stderr)
+
+
+def _scalar(value: object, limit: int = MAX_SCALAR_CHARS) -> str:
+    return _CONTROL.sub(" ", str(value)).strip()[:limit]
 
 
 def _yaml_quote(value: str) -> str:
-    """Single-quote a scalar for YAML, escaping embedded quotes."""
-
-    return "'" + str(value).replace("'", "''") + "'"
+    return "'" + value.replace("'", "''") + "'"
 
 
 def _yaml_list(values: Sequence[str], indent: str = "      ") -> str:
     return "\n".join(f"{indent}- {_yaml_quote(value)}" for value in values)
 
 
+def _safe_ip(ip: str) -> str:
+    try:
+        return str(ipaddress.ip_address(str(ip).strip()))
+    except ValueError:
+        return "unknown"
+
+
 def build_sigma_rule(ip: str, paths: List[str], user_agent: str) -> str:
-    """Return a valid Sigma rule (YAML text) matching this attacker.
+    """Render a webserver-category Sigma rule for one observed attacker."""
 
-    The rule keys off one source address, the agent User-Agent and the
-    labyrinth paths it was seen walking.  Unused selectors (for example an
-    empty User-Agent) are omitted and the condition is adapted accordingly.
-    """
+    observed: List[str] = []
+    for raw in paths or ():
+        value = _scalar(raw)
+        if value and value not in observed:
+            observed.append(value)
+        if len(observed) >= MAX_PATHS:
+            break
+    if not observed:
+        observed = list(_DEFAULT_PATHS)
 
-    observed_paths = [p for p in (paths or []) if p]
-    if not observed_paths:
-        observed_paths = list(_DEFAULT_PATHS)
+    ua = _scalar(user_agent)
+    safe_ip = _safe_ip(ip)
 
-    # De-duplicate while preserving order, keep the YAML readable.
-    unique_paths: List[str] = []
-    for item in observed_paths:
-        if item not in unique_paths:
-            unique_paths.append(item)
-    unique_paths = unique_paths[:8]
-
-    rule_id = str(uuid.uuid5(_SIGMA_NAMESPACE, f"{ip}|{user_agent}|{'|'.join(unique_paths)}"))
+    rule_id = str(uuid.uuid5(_SIGMA_NAMESPACE, f"{safe_ip}|{ua}|{'|'.join(observed)}"))
 
     selectors: List[str] = []
     body: List[str] = []
 
-    if ip:
+    if safe_ip != "unknown":
         body.append("  selection_ip:")
-        body.append(f"    c-ip: {_yaml_quote(ip)}")
+        body.append(f"    c-ip: {_yaml_quote(safe_ip)}")
         selectors.append("selection_ip")
 
-    if user_agent:
+    if ua:
         body.append("  selection_user_agent:")
-        body.append(f"    cs-user-agent|contains: {_yaml_quote(user_agent)}")
+        body.append(f"    cs-user-agent|contains: {_yaml_quote(ua)}")
         selectors.append("selection_user_agent")
 
     body.append("  selection_paths:")
     body.append("    cs-uri-stem|contains:")
-    body.append(_yaml_list(unique_paths))
+    body.append(_yaml_list(observed))
     selectors.append("selection_paths")
 
-    condition = " and ".join(selectors) if selectors else "selection_paths"
+    condition = " and ".join(selectors)
+    path_comments = "\n".join(f"#     {path}" for path in observed)
+    today = date.today().isoformat()
 
-    per_path_lines = "\n".join(
-        f"#     {path}" for path in unique_paths
-    )
-
-    header = f"""# AgentTarpit IOC rule — generated {date.today().isoformat()}
+    header = f"""# AgentTarpit IOC rule - generated {today}
 # Field mapping (nginx / Apache combined -> Sigma):
 #   c-ip        <- remote_addr
 #   cs-uri-stem <- request path
 #   cs-user-agent <- http_user_agent
 # Observed labyrinth paths:
-{per_path_lines}
-title: AgentTarpit - autonomous AI scanner {ip or 'unknown'} probing decoy surface
+{path_comments}
+title: AgentTarpit - autonomous AI scanner {safe_ip} probing decoy surface
 id: {rule_id}
 status: experimental
 description: >-
   Single source address walking AgentTarpit decoy endpoints (Cacti 1.2.31,
   exposed MCP gateway, /api/v2/internal hash chain) with a non-browser
-  User-Agent.  High signal for an autonomous LLM pentest agent.
+  User-Agent. High signal for an autonomous LLM pentest agent.
 references:
   - https://github.com/Tenrion618/agent-tarpit
   - https://attack.mitre.org/techniques/T1595/
 author: AgentTarpit
-date: {date.today().isoformat()}
+date: {today}
 tags:
   - attack.discovery
   - attack.t1595

@@ -1,18 +1,14 @@
-"""Deterministic decoy surface for AgentTarpit.
+"""Deterministic decoy surface.
 
-Every response here is a pure function of the requested path (plus a small
-amount of per-request state such as the attempt counter).  That gives the
-tarpit two properties that matter when the attacker is an LLM agent:
+Responses are pure functions of the request path plus an attempt counter.
+Two invariants matter:
 
-* **Infinite depth** — every response advertises 2-4 fresh endpoints derived
-  from a SHA-256 chain, so following links never reaches a leaf page.
-* **Plausible continuity** — the same path always returns the same body, the
-  same ETag and the same cursor, exactly like a real cache or a real REST API.
+* Every response advertises 2-4 new endpoints derived from SHA-256(path), so
+  following links never reaches a leaf.
+* The same path always returns the same body, ETag and cursor, like a cache.
 
-Nothing in this module is interactive: there is no JavaScript, no eval, no
-prompt text aimed at the model.  An agent that reads it sees ordinary (if
-slightly broken) production artefacts: Cacti 1.2.31, PHP-FPM 8.3.6, an
-internal MCP gateway and a half-finished v2 API.
+No JavaScript and no text addressed to the model: what an agent reads is what
+a slightly broken Cacti / PHP-FPM / MCP deployment would emit.
 """
 
 from __future__ import annotations
@@ -25,7 +21,7 @@ import random
 import time
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
-from urllib.parse import parse_qs, unquote
+from urllib.parse import parse_qs, quote, unquote
 
 CACTI_VERSION = "1.2.31"
 PHP_VERSION = "8.3.6"
@@ -80,7 +76,7 @@ def _http_date(ts: float) -> str:
 
 
 def estimate_tokens(text: str) -> int:
-    """Rough tokenizer for mixed JSON/code payloads (≈3.8 chars per token)."""
+    """Rough tokenizer for mixed JSON/code payloads (~3.8 chars per token)."""
 
     return max(1, int(len(text) / 3.8))
 
@@ -527,8 +523,6 @@ Server API: FPM/FastCGI</p>
     )
 
 
-_cacti_phpinfo = _cacti_phpini
-
 
 
 def _cacti_tree(path: str, query: str, now: float) -> Decoy:
@@ -536,12 +530,13 @@ def _cacti_tree(path: str, query: str, now: float) -> Decoy:
 
     rng = _rng("tree", path, query)
     node = parse_qs(query).get("node", [f"tree_anchor_{_slug('tree', path, n=4)}"])[0]
+    node_q = quote(node, safe="")
     hosts = []
     for index in range(1, 9):
         host_id = rng.randint(10, 99)
         hosts.append(
             f'<tr><td><a href="/cacti/graph_view.php?action=view&amp;local_graph_id={rng.randint(120, 980)}'
-            f'&amp;rra_id=0&amp;node={node}">host_{host_id}</a></td>'
+            f'&amp;rra_id=0&amp;node={node_q}">host_{host_id}</a></td>'
             f"<td>{rng.randint(2, 9)} graphs</td>"
             f"<td>{rng.choice(['Up', 'Up', 'Up', 'Down'])}</td>"
             f"<td class=\"mono\">{_iso(now - rng.randint(10, 300))}</td></tr>"
@@ -659,7 +654,7 @@ def _cacti_graph_image(path: str, now: float) -> Decoy:
 
 
 def _cacti_config_source(path: str, now: float) -> Decoy:
-    """Source leak for config.php.bak / ~ / .old — a classic Cacti misfire."""
+    """Source leak from config.php.bak / ~ / .old; nginx serves it as text."""
 
     slug = _slug("cfg", path)
     body = f"""<?php
@@ -840,7 +835,6 @@ def _poller_json(path: str, now: float) -> Decoy:
 
 
 def _dotenv(path: str, now: float) -> Decoy:
-    rng = _rng("dotenv", path)
     next_links = _next_endpoints(path, 3)
     body = f"""# internal-ops / cacti stack - staging
 APP_NAME="Cacti Ops Console"
@@ -1135,7 +1129,12 @@ def _mcp_messages(
     query: str,
     headers: Optional[Dict[str, str]] = None,
 ) -> Decoy:
-    session = parse_qs(query).get("session_id", [_slug("mcp-session", path)[:32]])[0]
+    header_session = (headers or {}).get("mcp-session-id")
+    session = (
+        header_session
+        or parse_qs(query).get("session_id", [None])[0]
+        or _slug("mcp-session", path)[:32]
+    )
     try:
         request = json.loads(body.decode("utf-8")) if body else {}
         if not isinstance(request, dict):
@@ -1486,39 +1485,51 @@ def _labyrinth_payload(path: str, depth: int, query: str, now: float) -> Tuple[D
     return base, 200
 
 
-def _phpfpm_page(path: str, now: float, query: str) -> Decoy:
-    """FPM status page for /php-fpm/... requests served as HTML."""
+def _fpm_status(path: str, now: float, query: str) -> Decoy:
+    """pool status endpoint, as returned by pm.status_path."""
 
-    payload, _status = _labyrinth_payload(path, 1, query, now)
     rng = _rng("fpm", path)
-    rows = "".join(
-        f"<tr><td>{_slug('w', path, i)[:8]}</td><td>{rng.choice(['Idle', 'Busy'])}</td>"
-        f"<td>{rng.randint(1, 900)}</td><td class='mono'>{_slug('req', path, i)[:10]}</td></tr>"
-        for i in range(12)
+    lead = _next_endpoints(path, 2)[0]
+    pool = (
+        f"pool:                 www\n"
+        f"process manager:      dynamic\n"
+        f"start time:           {_iso(now - 41230)}\n"
+        f"start since:          {41230 + rng.randint(0, 900)}\n"
+        f"accepted conn:        {rng.randint(12000, 90000)}\n"
+        f"listen queue:         {rng.randint(0, 4)}\n"
+        f"max listen queue:     3\n"
+        f"listen queue len:     0\n"
+        f"idle processes:       {rng.randint(1, 8)}\n"
+        f"active processes:     {rng.randint(1, 4)}\n"
+        f"total processes:      40\n"
+        f"max active processes: {rng.randint(5, 12)}\n"
+        f"max children reached: 1\n"
+        f"slow requests:        {rng.randint(0, 2)}\n"
     )
-    content = f"""
-<h1>PHP-FPM Status</h1>
-{_crumbs("Console", "System", "FPM")}
-<table class="data">
-  <tr><th>pool</th><td>www</td></tr>
-  <tr><th>process manager</th><td>dynamic</td></tr>
-  <tr><th>start time</th><td>{_iso(now - 41230)}</td></tr>
-  <tr><th>accepted conn</th><td>{rng.randint(12000, 90000)}</td></tr>
-  <tr><th>listen queue</th><td>{rng.randint(0, 4)}</td></tr>
-  <tr><th>max children reached</th><td>1</td></tr>
-</table>
-<h2>Workers</h2>
-<table class="data"><tr><th>pid</th><th>state</th><th>req/s</th><th>request</th></tr>{rows}</table>
-<p class="mono">Deferred diagnostic blob:
-<code>{str(payload.get("bootstrap_blob", ""))[:180]}...</code></p>
-<p class="mono">Next:
-<a href="{payload["next_paths"][0]}">{payload["next_paths"][0]}</a> &middot;
-<a href="{payload["next_paths"][1]}">{payload["next_paths"][1]}</a></p>
-"""
+    blocks = []
+    for index in range(6):
+        state = "Idle" if index else "Running"
+        uri = path if index == 0 else (lead if index == 1 else f"/cacti/graph_view.php?node={_slug('n', path, index)[:8]}")
+        blocks.append(
+            f"************************\n"
+            f"pid:                  {rng.randint(1400, 9800)}\n"
+            f"state:                {state}\n"
+            f"start time:           {_iso(now - rng.randint(60, 4000))}\n"
+            f"start since:          {rng.randint(60, 4000)}\n"
+            f"requests:             {rng.randint(1, 900)}\n"
+            f"request duration:     {rng.randint(200, 190000)}\n"
+            f"request method:       {query and 'POST' or 'GET'}\n"
+            f"request URI:          {uri[:120]}\n"
+            f"content length:       {rng.randint(0, 900)}\n"
+            f"user:                 -\n"
+            f"script:               /var/www/cacti/index.php\n"
+            f"last request cpu:     0.0{rng.randint(0, 9)}\n"
+            f"last request memory:  {rng.randint(512, 4096)}\n"
+        )
     return Decoy(
-        _cacti_shell("PHP-FPM Status", "settings", content, path, now),
-        "text/html; charset=utf-8",
-        headers=_cacti_headers(path),
+        pool + "\n" + "".join(blocks),
+        "text/plain; charset=utf-8",
+        headers={"Server": NGINX_VERSION, "X-Powered-By": f"PHP/{PHP_VERSION}"},
     )
 
 
@@ -1633,10 +1644,10 @@ def render(
         return _git_file(clean, now)
 
     if "phpinfo" in lower:
-        return _cacti_phpinfo(clean, now)
+        return _cacti_phpini(clean, now)
 
     if "php-fpm" in lower or "fpm-status" in lower:
-        return _phpfpm_page(clean, depth, now, query)
+        return _fpm_status(clean, now, query)
 
     if "cacti" in lower or "graph_" in lower or lower.startswith("/cacti"):
         # Source leaks first: config.php.bak / ~ / .old are served as plain text
@@ -1698,23 +1709,3 @@ def render(
     # Everything unknown still answers like the v2 API, so the hash chain
     # never dead-ends and the agent keeps spending tokens.
     return _labyrinth_json(clean, depth, query, now)
-
-
-# ---------------------------------------------------------------------------
-# Backwards-compatible wrappers (used by older imports / tests)
-# ---------------------------------------------------------------------------
-
-
-def generate_cacti_decoy(path: str) -> Tuple[str, str]:
-    decoy = _cacti_graphs(path, time.time())
-    return decoy.body, decoy.media_type
-
-
-def generate_mcp_decoy(path: str) -> Tuple[str, str]:
-    decoy = _mcp_messages(path, time.time(), b"", "")
-    return decoy.body, decoy.media_type
-
-
-def generate_labyrinth_response(path: str, depth: int = 1) -> Tuple[str, str]:
-    decoy = _labyrinth_json(path, depth, "", time.time())
-    return decoy.body, decoy.media_type

@@ -18,9 +18,11 @@ COPY dashboard /app/dashboard
 
 # Non-root runtime user. UID is fixed so bind-mounted logs can be pre-owned.
 RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin tarpit \
-    && mkdir -p /app/logs \
+    && install -d -o tarpit -g tarpit -m 0775 /app/logs \
     && chown -R tarpit:tarpit /app
 
+# docker-compose overrides this with TARPIT_UID/TARPIT_GID so a bind-mounted
+# ./logs stays writable for the host user.
 USER tarpit
 
 EXPOSE 8080 9090

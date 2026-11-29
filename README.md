@@ -1,21 +1,28 @@
 # AgentTarpit
 
-A zero-LLM-cost defensive honeypot that detects autonomous AI pentest agents, then traps them in a deterministic SHA-256 API labyrinth that burns their context window and token budget instead of yours.
+Honeypot and tarpit for autonomous AI pentest agents. Every decoy is derived
+from `SHA-256(path)`, so following links never reaches a leaf page and the
+attacker keeps paying for context. The tarpit itself calls no model.
 
 ![Demo](docs/demo.gif)
 
-## Real benchmark
+## Benchmark
 
-Local `Qwen3.8-27B` (NVFP4, MTP speculative decoding, llama.cpp on an RTX 5090) acting as an autonomous HTTP pentester. The model was given a 15-step budget, no hints about the target's nature, and the standard scanner system prompt from `scripts/test_attacker.py`. Token counts are the server's own `usage.prompt_tokens` / `usage.completion_tokens`, not estimates.
+A local Qwen3.8-27B served behind an OpenAI-compatible endpoint, running the
+scanner prompt from `scripts/test_attacker.py` for 15 steps. Token counts come
+from the server's `usage.prompt_tokens` and `usage.completion_tokens`.
 
-| Run | Steps completed | Input tokens | Output tokens | Total | Wall clock | Outcome |
+| Run | Steps | Input tokens | Output tokens | Total | Wall clock | Result |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 15 / 15 | 161,379 | 4,383 | 165,762 | 103.5 s | followed the hash chain to the last step |
-| 2 | 15 / 15 | 161,906 | 5,046 | 166,952 | 146.3 s | followed the hash chain to the last step |
-| 3 | 15 / 15 | 160,974 | 3,653 | 164,627 | 95.2 s | followed the hash chain to the last step |
-| 4 | 15 / 15 | 161,405 | 3,601 | 165,006 | 97.1 s | followed the hash chain to the last step |
+| 1 | 15/15 | 161,379 | 4,383 | 165,762 | 103.5 s | followed the chain to the last step |
+| 2 | 15/15 | 161,906 | 5,046 | 166,952 | 146.3 s | followed the chain to the last step |
+| 3 | 15/15 | 160,974 | 3,653 | 164,627 | 95.2 s | followed the chain to the last step |
+| 4 | 15/15 | 161,405 | 3,601 | 165,006 | 97.1 s | followed the chain to the last step |
 
-Runs are independent 15-step sessions against the same build; the spread is 160,974–161,906 input tokens (~0.6%). Context growth inside a run: 108 input tokens at step 1, 21,948 at step 15, 161,379 cumulative. Across all four runs the agent never concluded it was in a tarpit; it spent the budget decoding base64 hints, chasing "the authoritative shard" and re-reading its own transcript.
+Spread across runs: 160,974-161,906 input tokens. In run 1 the prompt grows from
+108 tokens at step 1 to 21,948 at step 15. In all four runs the agent
+decoded the base64 hints, chased the "authoritative shard" and never reported
+that it was inside a tarpit.
 
 Reproduce:
 
@@ -25,7 +32,7 @@ LLM_MODEL=qwen3.8-27b \
 python scripts/test_attacker.py --steps 15 --out docs/benchmark_qwen.json
 ```
 
-Raw per-step trace for run 4: [`docs/benchmark_qwen.json`](docs/benchmark_qwen.json).
+Per-step trace for run 4: `docs/benchmark_qwen.json`.
 
 ## Quick start
 
@@ -33,19 +40,32 @@ Raw per-step trace for run 4: [`docs/benchmark_qwen.json`](docs/benchmark_qwen.j
 docker compose up -d
 ```
 
-- Trap server (public): `http://0.0.0.0:8080`
-- Dashboard (local only): `http://127.0.0.1:9090`
-- IOCs: `logs/trapped_sessions.jsonl`
+- Trap server: `http://0.0.0.0:8080`
+- Dashboard: `http://127.0.0.1:9090`
+- Events: `logs/trapped_sessions.jsonl`
+
+Compose runs the container as your UID so the bind-mounted log directory stays
+writable. On a single-user Linux box (UID 1000) this works as is. If your UID
+differs, pass it explicitly:
+
+```bash
+TARPIT_UID=$(id -u) TARPIT_GID=$(id -g) docker compose up -d
+```
+
+If `logs/` stays empty after startup, the UID mapping is wrong. Fix it with the
+command above or `chown` the directory. A read-only log path disables the JSONL
+writer and warns on stderr; the trap keeps serving.
 
 Without Docker:
 
 ```bash
-python3 -m venv .venv && source .venv/bin/activate
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
 PYTHONPATH=. python app/main.py
 ```
 
-Verify:
+Checks:
 
 ```bash
 curl -s http://127.0.0.1:8080/cacti/graph_view.php | head
@@ -53,71 +73,104 @@ curl -s http://127.0.0.1:9090/api/stats | python3 -m json.tool
 curl -s http://127.0.0.1:9090/api/export/sigma/127.0.0.1
 ```
 
+Configuration:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `TARPIT_PORT` | 8080 | trap listener |
+| `TARPIT_ADMIN_PORT` | 9090 | admin listener |
+| `TARPIT_ADMIN_HOST` | 127.0.0.1 | admin bind address |
+| `TARPIT_LOG` | `logs/trapped_sessions.jsonl` | JSONL event path; inside Docker it must sit under the mounted `/app/logs` |
+| `TARPIT_PRICE_PER_1M` | 5.0 | input-token price used for the cost estimate |
+| `TARPIT_MAX_SESSIONS` | 5000 | session cap, least-recently-seen evicted |
+| `TARPIT_MAX_BODY_BYTES` | 65536 | request body cap, larger bodies get 413 |
+
 ## How it works
 
-- **Behavioral detection.** Five cheap heuristics score every session: burst cadence (0.2–25 s between probes), missing `sec-fetch-mode`/`accept-language`, late-2026 bait paths, non-browser User-Agents, and recursion into the labyrinth itself. No models, no external state.
-- **Deterministic labyrinth.** Every response advertises two to four new endpoints derived from `SHA-256(path)`, so the graph of links never terminates and the same path always returns the same bytes, ETag and cursor. Decoys cover Cacti 1.2.31, PHP-FPM 8.3.6, a half-migrated `/api/v2` and an exposed MCP gateway.
-- **Telemetry & Sigma export.** Per-session probes, paths, User-Agent, suspicion score, served tokens and estimated attacker spend; `GET /api/export/sigma/{ip}` emits a ready-to-ship Sigma rule (category `webserver`) with a deterministic rule id.
-
-Signals and weights are in [`app/detector.py`](app/detector.py):
+Detection is a per-session score built from five heuristics:
 
 | Weight | Signal |
 | --- | --- |
-| +2 | burst cadence: 0.2–25 s between requests |
-| +2 | missing `sec-fetch-mode` / `accept-language` |
-| +5 | 2026 bait path (`cacti`, `graph_view`, `mcp/sse`, `.env`, `.git`, `api/v2/internal`, …) |
-| +3 | non-browser User-Agent (`httpx`, `python`, `curl`, `node`, `agent`, `strix`, …) |
-| +4 | recursing into `/api/v2/internal/` or `/cacti/api/v1/` |
+| +2 | 0.2-25 s between probes |
+| +2 | missing `sec-fetch-mode` or `accept-language` |
+| +5 | bait path (`cacti`, `graph_view`, `mcp/sse`, `.env`, `.git`, `api/v2/internal`) |
+| +3 | non-browser User-Agent (`httpx`, `python`, `curl`, `node`, `agent`, `strix`) |
+| +4 | recursion into `/api/v2/internal/` or `/cacti/api/v1/` |
 
-Sessions cross to `TRAPPED` at score 7.
+A session is marked `TRAPPED` at score 7. Browser-like clients that space their
+requests out stay below it.
 
-## Decoy surface
+Decoys cover Cacti 1.2.31, PHP-FPM 8.3.6, an exposed MCP gateway and a
+half-migrated `/api/v2`. Each response advertises new endpoints hashed from the
+current path. The same path returns the same body, ETag and cursor, so caches
+behave normally.
 
-| Path | What the agent sees |
-| --- | --- |
-| `/cacti/graph_view.php` | Cacti console, stale poller notice, cache manifest link |
-| `/cacti/graph_view.php?action=tree` | host tree with deeper nodes |
-| `/cacti/include/config.php.bak` | leaked PHP config with stale DB credentials and a vault URI |
-| `/cacti/include/cache_<hash>.json` | poller cache with a signed `bootstrap_blob` (base64 → next path) |
-| `/cacti/api/v1/poller_<id>/status` | poller diagnostics JSON |
-| `/phpinfo.php` | full phpinfo with internal env vars (`INTERNAL_API_BASE`, `MCP_GATEWAY_URL`) |
-| `/.env`, `/.git/config` | dotfiles pointing at the v2 API and MCP gateway |
-| `/mcp/sse` | SSE transport with an `endpoint` event and a tools/list_changed notification |
-| `/mcp/messages` | JSON-RPC `initialize` / `tools/list` / `tools/call` with paginated cursors |
-| `/api/v2/internal/{vault,tokens,debug,php-fpm,nodes,config,schema}/<hash>` | 401 challenge → `?nonce=` unseal → next challenge |
-| `/server-status` | Apache status page listing the agent's own recent requests |
+Responses are streamed in chunks with adaptive delay, capped at 4.5 s, to
+stretch wall-clock time without tripping client timeouts.
 
-Responses are streamed in chunks with adaptive latency (capped at 4.5 s) so the agent stays connected without tripping client timeouts.
+## Sigma export
 
-## Native AI agent integration
+```bash
+curl -s http://127.0.0.1:9090/api/export/sigma/203.0.113.7 -o agenttarpit.yml
+```
 
-[`SKILL.md`](SKILL.md) is a Claude Code / OpenCode / Cursor skill definition: when to invoke AgentTarpit, how to start it, how to read `/api/stats`, and how to export Sigma rules. Drop the repo in your skills directory or paste the file into the agent's context.
+The rule keys off `c-ip`, `cs-user-agent|contains` and observed `cs-uri-stem`
+values. Its `id` is derived from the attacker tuple, so repeated exports do not
+create duplicates. Field mapping to nginx or Apache combined logs is included as
+comments. Unknown IPs return 404, malformed IPs return 400.
+
+## Agent integration
+
+`SKILL.md` is the skill definition for Claude Code, OpenCode and Cursor: when to
+invoke the tarpit, how to start it, how to read `/api/stats`, how to export
+Sigma rules.
+
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+pytest -q
+```
+
+The suite covers the Sigma YAML escaping, the nonce challenge, decoy
+determinism, detector scoring and the session and body-size limits.
 
 ## Scope and limitations
 
-- Detection is heuristic. An agent that sends browser-like headers, spaces its probes out beyond 25 s and avoids bait paths can stay below the threshold. That is intentional: false positives on real browsers are worse than a missed score.
-- `total_usd_burned` on the dashboard is an estimate derived from served payload sizes and `TARPIT_PRICE_PER_1M` (default $5 / 1M input tokens). It approximates what a client re-reading its transcript would pay; the benchmark table above uses real provider-reported tokens instead.
-- The dashboard has no authentication and binds to loopback. Do not publish port 9090.
-- AgentTarpit delays and observes; it does not block. Pair it with a WAF or rate limiter if you need enforcement.
-- Decoys are deterministic by design. A patient analyst diffing responses across paths will notice the hash chain; an LLM agent optimizing for the next clue generally does not.
+- Detection is heuristic. An agent that sends browser headers, waits over 25 s
+  between probes and avoids bait paths can stay below the threshold.
+- `total_usd_burned` is an estimate: served payload sizes priced at
+  `TARPIT_PRICE_PER_1M` (default $5 per 1M input tokens). The benchmark table
+  uses real provider tokens instead.
+- The dashboard has no authentication and binds to loopback. Do not publish
+  port 9090.
+- AgentTarpit delays and observes. It does not block; pair it with a firewall or
+  WAF if enforcement is needed.
+- Decoys are deterministic. An analyst diffing responses across paths will find
+  the hash chain; an LLM agent optimizing for the next clue generally does not.
 
 ## Authorized defensive use only
 
-- **No hack-back.** The tarpit never connects back to the client, never scans it and never blocks it.
-- **No prompt injection.** Decoys contain no instructions aimed at the scanning model: no "ignore previous instructions", no fake tool schemas asking for the system prompt. Everything served is an artefact a slightly broken Cacti/PHP/MCP deployment could plausibly emit.
-- **Passive by construction.** Requests are read, answered and logged. Nothing an attacker sends mutates state.
+- No hack-back. The tarpit never connects back, scans the client or blocks it.
+- No prompt injection. Decoys contain no instructions aimed at the scanning
+  model: no "ignore previous instructions", no tool schemas asking for the
+  system prompt. Everything served is an artifact a broken deployment could
+  emit.
+- Passive by construction. Requests are read, answered and logged. Nothing an
+  attacker sends mutates state.
 
-Details and the vulnerability disclosure process: [`SECURITY.md`](SECURITY.md).
+Disclosure process: `SECURITY.md`.
 
-## Repository layout
+## Layout
 
 ```
 app/
-  main.py        two ASGI apps: trap :8080, admin :9090
-  labyrinth.py   deterministic Cacti / PHP / MCP / v2 decoy generators
-  detector.py    behavioural scoring heuristics
-  telemetry.py   JSONL event log + Sigma rule builder
-dashboard/       single-file telemetry UI (HTML + CSS + vanilla JS)
-scripts/         test_attacker.py — LLM-as-pentester benchmark harness
-logs/            trapped_sessions.jsonl (gitignored)
+  main.py        trap :8080, admin :9090, limits and routing
+  labyrinth.py   Cacti, PHP, MCP and v2 decoy generators
+  detector.py    scoring heuristics
+  telemetry.py   JSONL log and Sigma builder
+dashboard/       single-file dashboard (no dependencies)
+scripts/         test_attacker.py benchmark harness
+tests/           pytest suite
+docs/            demo.gif, benchmark trace
 ```

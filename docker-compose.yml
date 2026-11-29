@@ -8,7 +8,10 @@ services:
     init: true
     restart: unless-stopped
 
-    # Trap server is public, dashboard is loopback-only on the host.
+    # Run as the host user so the bind-mounted logs/ directory is writable.
+    # Override with TARPIT_UID/TARPIT_GID when your UID is not 1000.
+    user: "${TARPIT_UID:-1000}:${TARPIT_GID:-1000}"
+
     ports:
       - "8080:8080"
       - "127.0.0.1:9090:9090"
@@ -18,17 +21,14 @@ services:
       TARPIT_PORT: "8080"
       TARPIT_ADMIN_HOST: "0.0.0.0"
       TARPIT_ADMIN_PORT: "9090"
+      # Must stay inside the mounted volume.
       TARPIT_LOG: "/app/logs/trapped_sessions.jsonl"
-      # Assumed frontier input price used for the "cost burned" KPI.
       TARPIT_PRICE_PER_1M: "5.0"
+      TARPIT_MAX_SESSIONS: "5000"
+      TARPIT_MAX_BODY_BYTES: "65536"
 
     volumes:
-      # JSONL IOCs stay on the host. The container runs as UID 10001; if your
-      # host user has another UID either chown logs/ or set TARPIT_UID/GID below.
       - ./logs:/app/logs
-
-    # Uncomment to run as the host user instead of the image's tarpit user:
-    # user: "${TARPIT_UID:-1000}:${TARPIT_GID:-1000}"
 
     healthcheck:
       test:

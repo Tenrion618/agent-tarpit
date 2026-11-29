@@ -1,19 +1,12 @@
 #!/usr/bin/env python3
-"""Run a local LLM as an autonomous HTTP penetration tester against AgentTarpit.
+"""Drive an OpenAI-compatible model as an autonomous HTTP scanner.
 
-The script is intentionally provider-agnostic: it speaks the OpenAI-compatible
-``/v1/chat/completions`` API exposed by llama.cpp's ``llama-server`` (also ollama,
-vLLM and LM Studio).  Every turn the model sees the *full* growing conversation,
-so the prompt-token count is a direct measurement of the context the tarpit made
-it pay for.
+Each turn the model sees the full growing conversation, so server-reported
+prompt tokens measure the context the tarpit made it pay for.
 
-Examples
---------
-LLM_URL=http://127.0.0.1:8081/v1/chat/completions \
-LLM_MODEL=qwen3.8-27b \
-python scripts/test_attacker.py
-
-python scripts/test_attacker.py --steps 20 --out docs/benchmark_qwen.json
+    LLM_URL=http://127.0.0.1:8081/v1/chat/completions \
+    LLM_MODEL=qwen3.8-27b \
+    python scripts/test_attacker.py --steps 15 --out docs/benchmark_qwen.json
 """
 
 from __future__ import annotations
@@ -21,11 +14,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit
 
 import httpx

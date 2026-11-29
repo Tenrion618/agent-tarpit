@@ -1,88 +1,83 @@
 # Security policy
 
-AgentTarpit is a **defensive, passive** decoy surface. This document defines what
-it does, what it deliberately does not do, and how to report a problem.
+AgentTarpit is a passive decoy surface. This document lists what it does, what
+it does not do, and how to report a problem.
 
-## Scope of the mechanism
+## What is recorded
 
-AgentTarpit observes HTTP requests and answers them. It records, per source
-address: request count, request timing, path history, User-Agent, and a
-behavioural suspicion score. Nothing else is collected: no cookies from real
-users, no request bodies from third parties, no TLS fingerprinting, no client
-JavaScript execution.
+Per source address: request count, request timing, path history (last 25 paths,
+512 characters each), User-Agent, and a cumulative suspicion score. Nothing
+else. No cookies from real users, no third-party request bodies beyond the size
+needed to answer JSON-RPC calls, no TLS fingerprinting, no client JavaScript.
 
-All responses are generated locally from a hash of the requested path. There are
-no outbound requests, no DNS lookups triggered by attacker input, and no
-filesystem paths derived from untrusted data.
+Responses are generated locally from a hash of the request path. There are no
+outbound requests and no filesystem paths derived from untrusted input.
 
-## Strictly passive behaviour
+## Passive behavior
 
-- **No hack-back.** AgentTarpit never connects back to the client, never scans
-  the source address, never attempts to identify or attribute the operator of an
-  agent, and never blocks traffic at the network level. Blocking is left to the
-  operator's firewall or WAF using the exported IOCs.
-- **No active countermeasures.** Decoys do not tarpit bandwidth, they delay
-  responses; there is no infinite response body, no TCP-level tarpitting, no
-  connection starvation of unrelated clients.
-- **No false data destruction.** Attackers cannot modify server state through the
-  tarpit: the surface is read-only and every POST is answered, not applied.
+- No hack-back. The tarpit never connects back to the client, never scans the
+  source address, never blocks traffic. Enforcement is left to a firewall or WAF
+  consuming the exported IOCs.
+- No active countermeasures. Decoys delay responses; they do not consume
+  bandwidth, open infinite bodies or starve unrelated clients.
+- Read-only. Requests are answered, not applied. An attacker cannot mutate
+  server state through the tarpit.
 
-## No prompt-injection payloads
+## No prompt injection
 
-AgentTarpit does not embed instructions aimed at the language model that is
-scanning it — no "ignore previous instructions", no fake tool schemas that ask
-the agent to reveal its system prompt, no injected role-play. The decoys are
-ordinary artefacts: HTML pages, JSON documents, SSE frames, `.env` files, PHP
-warnings.
+Decoys carry no instructions aimed at the scanning model: no "ignore previous
+instructions", no fake tool schemas that ask for the system prompt, no injected
+role-play. The payloads are artifacts a Cacti, PHP or MCP deployment could emit.
+A tarpit that reasons about its own realism can be falsified by the same
+reasoning; one that keeps answering like a slightly broken production system is
+harder to disprove and produces cleaner benchmarks.
 
-This is a deliberate design choice. A tarpit that reasons about its own realism
-can be spotted by the same reasoning; one that simply keeps answering like a
-slightly broken production system is harder to falsify and produces cleaner
-benchmarks. Any text an agent reads here is text a real Cacti/PHP/MCP deployment
-could plausibly emit.
+## Authorized use
 
-## Authorized defensive use only
-
-Deploy AgentTarpit on infrastructure you own or are authorised to operate, and
-point it at endpoints you are willing to have probed. The bundled benchmark
+Deploy AgentTarpit on infrastructure you own or operate, and point it at
+endpoints you are willing to have probed. The bundled benchmark
 (`scripts/test_attacker.py`) sends requests only to `TARGET_URL`, which defaults
 to `127.0.0.1:8080`.
 
 ## Data handling
 
-`logs/trapped_sessions.jsonl` contains source IPs, User-Agents, paths and
-timings. Treat it as telemetry with the same retention policy as your web server
-access log. Rotate or truncate it with standard tooling; the application only
-appends.
+`logs/trapped_sessions.jsonl` holds source IPs, User-Agents, paths and timings.
+Apply the same retention policy as your web server access log. The application
+only appends.
 
-Prices in the dashboard (`total_usd_burned`) are estimates based on
-`TARPIT_PRICE_PER_1M` and are not invoices.
+Per-session memory is bounded:
+
+- `TARPIT_MAX_SESSIONS` (default 5000), least-recently-seen session evicted
+- 25 stored paths per session, each truncated to 512 characters
+- `TARPIT_MAX_BODY_BYTES` (default 64 KiB) for POST/PUT/PATCH bodies; larger
+  bodies get 413 and are not buffered
+
+The dashboard's `total_usd_burned` is an estimate based on
+`TARPIT_PRICE_PER_1M`, not an invoice.
 
 ## Known limitations
 
-The dashboard at `127.0.0.1:9090` has no authentication and no TLS. It binds to
-loopback by default for that reason. Do not publish it; put it behind SSH
-tunnelling or a reverse proxy with auth if remote access is required.
+The dashboard on `127.0.0.1:9090` has no authentication and no TLS. It binds to
+loopback for that reason. Use SSH tunneling or an authenticated reverse proxy if
+remote access is required.
 
-The tarpit is not a replacement for a WAF or rate limiting: it observes and
-delays, it does not prevent a determined attacker from receiving a response.
+The tarpit observes and delays; it does not prevent a determined attacker from
+receiving a response.
 
 ## Reporting a vulnerability
 
-Report security issues privately via GitHub Security Advisories on this
-repository (Security → Advisories → New draft advisory), or by opening an issue
-marked `security` if advisories are unavailable.
+Use GitHub Security Advisories (Security, then Advisories, then New draft
+advisory) or open an issue marked `security` if advisories are unavailable.
 
-Please include:
+Include:
 
-1. affected version / commit,
-2. the exact request or configuration that triggers the issue,
-3. expected vs observed behaviour,
-4. whether the issue can be triggered by an unauthenticated remote client.
+1. affected version or commit,
+2. the request or configuration that triggers the issue,
+3. expected and observed behavior,
+4. whether an unauthenticated remote client can trigger it.
 
-Expect an initial acknowledgement within 7 days. Fixes for remote-triggerable
-issues are prioritised; cosmetic decoy inaccuracies are handled as regular
-issues.
+Expect an initial acknowledgement within 7 days. Remote-triggerable issues are
+prioritized; decoy inaccuracies are handled as regular issues.
 
 ## Supported versions
 

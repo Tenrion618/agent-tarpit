@@ -11,3 +11,6 @@ __pycache__
 docs/demo.gif
 scripts/demo_frames
 .env
+tests
+pytest.ini
+requirements-dev.txt

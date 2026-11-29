@@ -3,201 +3,162 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AgentTarpit - Telemetry</title>
+<title>AgentTarpit - telemetry</title>
 <style>
   :root {
-    --bg: #000000;
-    --panel: #050507;
-    --border: #1f1f2e;
-    --text: #d6d6e0;
-    --dim: #6b6b80;
-    --cyan: #00f0ff;
-    --purple: #a855f7;
-    --mono: "IBM Plex Mono", "JetBrains Mono", "DejaVu Sans Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --border: #d0d7de;
+    --hover: #f3f6fa;
+    --text: #1f2328;
+    --muted: #59636e;
+    --link: #0969da;
+    --red: #b42318;
+    --red-bg: #fef3f2;
+    --red-border: #fecdca;
+    --amber: #9a6700;
+    --amber-bg: #fff8c5;
+    --amber-border: #e6d28a;
+    --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); }
-  body {
-    font-family: var(--mono);
-    font-size: 13px;
-    line-height: 1.5;
-    padding: 28px 24px 48px;
-  }
-  header {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 16px;
-    flex-wrap: wrap;
-    border-bottom: 1px solid var(--border);
-    padding-bottom: 12px;
-    margin-bottom: 22px;
-  }
-  h1 {
-    font-size: 15px;
-    font-weight: 600;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-    margin: 0;
-    color: var(--text);
-  }
-  h1 .tag { color: var(--cyan); }
-  .meta { color: var(--dim); font-size: 11px; letter-spacing: 0.06em; }
-  .meta .dot {
-    display: inline-block;
-    width: 6px; height: 6px;
-    margin-right: 6px;
-    border-radius: 50%;
-    background: var(--cyan);
-    vertical-align: middle;
-  }
-  .meta .err { color: var(--purple); }
+  body { font: 13px/1.45 var(--sans); padding: 12px 14px 24px; }
 
-  .kpis {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 14px;
-    margin-bottom: 24px;
-  }
-  .kpi {
-    border: 1px solid var(--border);
-    background: var(--panel);
-    padding: 16px 18px;
-    min-height: 96px;
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-  }
-  .kpi .label {
-    font-size: 10px;
-    letter-spacing: 0.18em;
-    text-transform: uppercase;
-    color: var(--dim);
-  }
-  .kpi .value {
-    font-size: 34px;
-    font-weight: 600;
-    letter-spacing: 0.02em;
-    font-variant-numeric: tabular-nums;
-    margin-top: 10px;
-    word-break: break-word;
-  }
-  .kpi.a .value { color: var(--cyan); }
-  .kpi.b .value { color: var(--purple); }
-  .kpi.c .value { color: var(--text); }
-  .kpi .sub { font-size: 10px; color: var(--dim); margin-top: 4px; }
-
-  .toolbar {
+  .bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
     flex-wrap: wrap;
-    border-top: 1px solid var(--border);
-    padding-top: 14px;
-    margin-bottom: 10px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border);
   }
-  .toolbar .title {
-    font-size: 10px;
-    letter-spacing: 0.18em;
-    text-transform: uppercase;
-    color: var(--dim);
+  .brand { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .brand h1 { margin: 0; font-size: 14px; font-weight: 600; }
+  .summary { color: var(--muted); font-size: 12px; }
+  .summary b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .sep { color: var(--border); padding: 0 2px; }
+  .bar-right { display: flex; align-items: center; gap: 8px; }
+  .updated { color: var(--muted); font: 12px var(--mono); }
+  .updated.bad { color: var(--red); }
+
+  .toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 8px 0;
   }
-  button {
-    font-family: var(--mono);
-    font-size: 11px;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-    color: var(--cyan);
-    background: transparent;
+  input[type="search"] {
+    font: 13px var(--sans);
+    padding: 4px 7px;
+    width: 240px;
     border: 1px solid var(--border);
-    padding: 7px 14px;
+    border-radius: 4px;
+    background: var(--surface);
+    color: var(--text);
+  }
+  input[type="search"]:focus { outline: 1px solid var(--link); border-color: var(--link); }
+  label.check { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; }
+  label.check input { margin: 0; }
+  button {
+    font: 12px var(--sans);
+    padding: 4px 10px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--surface);
+    color: var(--link);
     cursor: pointer;
   }
-  button:hover { border-color: var(--cyan); }
-  button:active { color: var(--bg); background: var(--cyan); }
+  button:hover { background: var(--hover); }
+  button:disabled { color: var(--muted); cursor: default; }
+  .spacer { flex: 1; }
+  .count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 
-  table { width: 100%; border-collapse: collapse; font-size: 12px; table-layout: auto; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    font-size: 12px;
+  }
   th, td {
     text-align: left;
-    padding: 8px 10px;
+    padding: 5px 8px;
     border-bottom: 1px solid var(--border);
     vertical-align: top;
   }
   th {
-    font-size: 10px;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-    color: var(--dim);
-    font-weight: 500;
+    background: var(--bg);
+    color: var(--muted);
+    font-weight: 600;
+    font-size: 12px;
     white-space: nowrap;
   }
-  tbody tr:hover { background: #07070b; }
-  td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
-  td.ip { color: var(--text); white-space: nowrap; }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover { background: var(--hover); }
+  tbody tr.detail:hover, tbody tr.empty:hover { background: transparent; }
+  tbody tr.detail { cursor: default; }
+  td.ip, td.path, td.ua, td.num, td.time, td.score {
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+  td.num, td.score { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  td.ip { white-space: nowrap; }
   td.path, td.ua {
-    color: var(--dim);
-    max-width: 320px;
+    max-width: 300px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    color: var(--muted);
   }
-  td.ua { max-width: 190px; }
+  td.ua { max-width: 200px; }
   .status {
     display: inline-block;
-    font-size: 10px;
-    letter-spacing: 0.12em;
-    padding: 2px 7px;
-    border: 1px solid var(--border);
+    font-size: 11px;
+    padding: 1px 6px;
+    border-radius: 3px;
+    border: 1px solid;
     white-space: nowrap;
   }
-  .status.trapped { color: var(--cyan); border-color: var(--cyan); }
-  .status.probing { color: var(--purple); border-color: var(--purple); }
-  .empty td { color: var(--dim); text-align: center; padding: 28px 10px; letter-spacing: 0.08em; }
-  a.sigma {
-    color: var(--purple);
-    text-decoration: none;
-    border-bottom: 1px dotted var(--border);
-    white-space: nowrap;
-  }
-  a.sigma:hover { color: var(--cyan); border-bottom-color: var(--cyan); }
-  .tokens { color: var(--cyan); }
-  .usd { color: var(--purple); }
-  footer { margin-top: 18px; font-size: 10px; color: var(--dim); letter-spacing: 0.06em; }
-  @media (max-width: 760px) {
-    .kpis { grid-template-columns: 1fr; }
-    body { padding: 18px 12px 32px; }
-    td.path, td.ua { max-width: 140px; }
-    .kpi .value { font-size: 26px; }
-  }
+  .status.trapped { color: var(--red); background: var(--red-bg); border-color: var(--red-border); }
+  .status.probing { color: var(--amber); background: var(--amber-bg); border-color: var(--amber-border); }
+  a.sigma { color: var(--link); text-decoration: none; }
+  a.sigma:hover { text-decoration: underline; }
+  .empty td { text-align: center; color: var(--muted); padding: 18px 8px; font-family: var(--sans); font-size: 12px; }
+
+  tr.detail > td { background: var(--bg); padding: 8px 10px 10px; }
+  dl { margin: 0; display: grid; grid-template-columns: 130px 1fr; gap: 2px 10px; font-size: 12px; }
+  dt { color: var(--muted); }
+  dd { margin: 0; font-family: var(--mono); font-size: 12px; word-break: break-all; }
+  ul.reasons { margin: 0; padding-left: 16px; columns: 2; }
+  ul.reasons li { font-family: var(--mono); font-size: 12px; }
 </style>
 </head>
 <body>
-  <header>
-    <h1>AgentTarpit<span class="tag"> /</span> telemetry</h1>
-    <div class="meta" id="meta">connecting...</div>
-  </header>
-
-  <section class="kpis">
-    <div class="kpi a">
-      <div class="label">Trapped Agents</div>
-      <div class="value" id="kpi-agents">0</div>
-      <div class="sub" id="kpi-agents-sub">0 sessions observed</div>
+  <div class="bar">
+    <div class="brand">
+      <h1>AgentTarpit</h1>
+      <div class="summary">
+        Trapped: <b id="sum-trapped">0</b> / <b id="sum-total">0</b>
+        <span class="sep">|</span> Context tokens: <b id="sum-tokens">0</b>
+        <span class="sep">|</span> Est. cost: <b id="sum-usd">$0.0000</b>
+        <span id="sum-price">($5.00/1M)</span>
+      </div>
     </div>
-    <div class="kpi b">
-      <div class="label">Context Tokens Burned</div>
-      <div class="value" id="kpi-tokens">0</div>
-      <div class="sub">cumulative prompt tokens billed to the attacker</div>
+    <div class="bar-right">
+      <span class="updated" id="updated">connecting</span>
     </div>
-    <div class="kpi c">
-      <div class="label">Est. Attacker Cost ($)</div>
-      <div class="value" id="kpi-usd">0.0000</div>
-      <div class="sub" id="kpi-usd-sub">at $5.00 / 1M input tokens</div>
-    </div>
-  </section>
+  </div>
 
   <div class="toolbar">
-    <div class="title">Live sessions</div>
+    <input id="filter" type="search" placeholder="Filter IP, path, UA..." autocomplete="off" spellcheck="false">
+    <label class="check"><input id="trapped-only" type="checkbox"> Trapped only</label>
+    <button id="pause" type="button">Pause</button>
+    <div class="spacer"></div>
+    <span class="count" id="shown"></span>
     <button id="export" type="button">Export JSON</button>
   </div>
 
@@ -206,22 +167,19 @@
       <tr>
         <th>IP</th>
         <th>Status</th>
-        <th>Depth</th>
-        <th>Tokens</th>
-        <th>$</th>
-        <th>Last URL</th>
+        <th>Score</th>
+        <th>Req</th>
+        <th>Context tokens</th>
+        <th>Est. $</th>
+        <th>Last path</th>
         <th>User-Agent</th>
-        <th>Sigma</th>
+        <th>Export</th>
       </tr>
     </thead>
     <tbody id="rows">
-      <tr class="empty"><td colspan="8">no sessions yet - point an agent at :8080</td></tr>
+      <tr class="empty"><td colspan="9">No sessions recorded.</td></tr>
     </tbody>
   </table>
-
-  <footer>
-    poll: 1000ms - source: /api/stats - sigma: /api/export/sigma/{ip} - local dashboard, do not expose
-  </footer>
 
 <script>
 (function () {
@@ -229,15 +187,30 @@
 
   var ENDPOINT = "/api/stats";
   var POLL_MS = 1000;
-  var lastPayload = null;
+  var payload = null;
+  var timer = null;
+  var paused = false;
   var failures = 0;
+  var open = Object.create(null);
+
+  var filterEl = document.getElementById("filter");
+  var trappedOnlyEl = document.getElementById("trapped-only");
+  var pauseEl = document.getElementById("pause");
+  var rowsEl = document.getElementById("rows");
+  var updatedEl = document.getElementById("updated");
+  var shownEl = document.getElementById("shown");
 
   function fmtInt(value) {
     return Number(value || 0).toLocaleString("en-US");
   }
 
+  function fmtTime(seconds) {
+    if (!seconds) { return "-"; }
+    return new Date(Number(seconds) * 1000).toLocaleTimeString("en-GB");
+  }
+
   function fmtUsd(value) {
-    return Number(value || 0).toFixed(4);
+    return "$" + Number(value || 0).toFixed(4);
   }
 
   function cell(text, className) {
@@ -250,8 +223,60 @@
   function statusBadge(trapped) {
     var span = document.createElement("span");
     span.className = "status " + (trapped ? "trapped" : "probing");
-    span.textContent = trapped ? "TRAPPED" : "PROBING";
+    span.textContent = trapped ? "trapped" : "probing";
     return span;
+  }
+
+  function detailRow(session) {
+    var tr = document.createElement("tr");
+    tr.className = "detail";
+    var td = document.createElement("td");
+    td.colSpan = 9;
+
+    var dl = document.createElement("dl");
+
+    function pair(label, value) {
+      var dt = document.createElement("dt");
+      dt.textContent = label;
+      var dd = document.createElement("dd");
+      dd.textContent = value;
+      dl.appendChild(dt);
+      dl.appendChild(dd);
+    }
+
+    pair("score", String(session.score));
+    pair("requests", String(session.requests));
+    pair("raw tokens", fmtInt(session.raw_tokens));
+    pair("context tokens", fmtInt(session.cumulative_context_tokens));
+    pair("first seen", fmtTime(session.first_seen));
+    pair("last seen", fmtTime(session.last_seen));
+    pair("last path", session.last_path || "-");
+    pair("user-agent", session.ua || "-");
+
+    var dtReasons = document.createElement("dt");
+    dtReasons.textContent = "reasons";
+    var ddReasons = document.createElement("dd");
+    var list = document.createElement("ul");
+    list.className = "reasons";
+    var reasons = Array.isArray(session.reasons) ? session.reasons : [];
+    if (!reasons.length) {
+      var item = document.createElement("li");
+      item.textContent = "-";
+      list.appendChild(item);
+    } else {
+      reasons.forEach(function (reason) {
+        var item = document.createElement("li");
+        item.textContent = reason;
+        list.appendChild(item);
+      });
+    }
+    ddReasons.appendChild(list);
+    dl.appendChild(dtReasons);
+    dl.appendChild(ddReasons);
+
+    td.appendChild(dl);
+    tr.appendChild(td);
+    return tr;
   }
 
   function sessionRow(session) {
@@ -262,84 +287,102 @@
     statusCell.appendChild(statusBadge(Boolean(session.trapped)));
     tr.appendChild(statusCell);
 
+    tr.appendChild(cell(String(session.score), "score"));
     tr.appendChild(cell(fmtInt(session.requests), "num"));
-    tr.appendChild(cell(fmtInt(session.cumulative_context_tokens), "num tokens"));
-    tr.appendChild(cell(fmtUsd(session.est_usd_burned), "num usd"));
+    tr.appendChild(cell(fmtInt(session.cumulative_context_tokens), "num"));
+    tr.appendChild(cell(fmtUsd(session.est_usd_burned), "num"));
 
-    var pathCell = cell(session.last_path, "path");
-    pathCell.title = session.last_path;
+    var pathCell = cell(session.last_path || "-", "path");
+    pathCell.title = session.last_path || "";
     tr.appendChild(pathCell);
 
     var uaCell = cell(session.ua || "-", "ua");
     uaCell.title = session.ua || "";
     tr.appendChild(uaCell);
 
-    var sigmaCell = document.createElement("td");
-    var sigmaLink = document.createElement("a");
-    sigmaLink.className = "sigma";
-    sigmaLink.href = "/api/export/sigma/" + encodeURIComponent(session.ip);
-    sigmaLink.title = "export Sigma rule";
-    sigmaLink.textContent = "sigma";
-    sigmaCell.appendChild(sigmaLink);
-    tr.appendChild(sigmaCell);
+    var exportCell = document.createElement("td");
+    var link = document.createElement("a");
+    link.className = "sigma";
+    link.href = "/api/export/sigma/" + encodeURIComponent(session.ip);
+    link.title = "export Sigma rule";
+    link.textContent = "sigma";
+    link.addEventListener("click", function (event) { event.stopPropagation(); });
+    exportCell.appendChild(link);
+    tr.appendChild(exportCell);
 
-    return tr;
+    tr.addEventListener("click", function () { toggle(session.ip); });
+
+    if (open[session.ip]) {
+      return [tr, detailRow(session)];
+    }
+    return [tr];
   }
 
-  function renderEmpty(tbody) {
-    var tr = document.createElement("tr");
-    tr.className = "empty";
-    var td = document.createElement("td");
-    td.colSpan = 8;
-    td.textContent = "no sessions yet - point an agent at :8080";
-    tr.appendChild(td);
-    tbody.replaceChildren(tr);
+  function toggle(ip) {
+    if (open[ip]) {
+      delete open[ip];
+    } else {
+      open[ip] = true;
+    }
+    render();
   }
 
-  function renderMeta(sessions, trapped) {
-    var meta = document.getElementById("meta");
-    var dot = document.createElement("span");
-    dot.className = "dot";
-    var text = document.createTextNode(
-      "live " + new Date().toLocaleTimeString("en-GB") +
-      " - sessions " + fmtInt(sessions.length) +
-      " - trapped " + fmtInt(trapped)
-    );
-    meta.replaceChildren(dot, text);
+  function visibleSessions() {
+    var sessions = payload && Array.isArray(payload.sessions) ? payload.sessions : [];
+    var needle = filterEl.value.trim().toLowerCase();
+    var onlyTrapped = trappedOnlyEl.checked;
+    return sessions.filter(function (session) {
+      if (onlyTrapped && !session.trapped) { return false; }
+      if (!needle) { return true; }
+      return String(session.ip).toLowerCase().indexOf(needle) !== -1
+        || String(session.last_path || "").toLowerCase().indexOf(needle) !== -1
+        || String(session.ua || "").toLowerCase().indexOf(needle) !== -1;
+    });
   }
 
-  function render(data) {
-    var sessions = Array.isArray(data.sessions) ? data.sessions : [];
+  function render() {
+    var sessions = payload && Array.isArray(payload.sessions) ? payload.sessions : [];
     var trapped = sessions.filter(function (s) { return s.trapped; }).length;
 
-    document.getElementById("kpi-agents").textContent = fmtInt(trapped);
-    document.getElementById("kpi-agents-sub").textContent =
-      fmtInt(sessions.length) + " session" + (sessions.length === 1 ? "" : "s") + " observed";
-    document.getElementById("kpi-tokens").textContent = fmtInt(data.total_tokens_burned);
-    document.getElementById("kpi-usd").textContent = fmtUsd(data.total_usd_burned);
-
-    if (data.price_per_1m_input_tokens) {
-      document.getElementById("kpi-usd-sub").textContent =
-        "at $" + Number(data.price_per_1m_input_tokens).toFixed(2) + " / 1M input tokens";
+    document.getElementById("sum-trapped").textContent = fmtInt(trapped);
+    document.getElementById("sum-total").textContent = fmtInt(sessions.length);
+    document.getElementById("sum-tokens").textContent = fmtInt(payload ? payload.total_tokens_burned : 0);
+    document.getElementById("sum-usd").textContent = fmtUsd(payload ? payload.total_usd_burned : 0);
+    if (payload && payload.price_per_1m_input_tokens) {
+      document.getElementById("sum-price").textContent =
+        "($" + Number(payload.price_per_1m_input_tokens).toFixed(2) + "/1M)";
     }
 
-    var tbody = document.getElementById("rows");
-    if (!sessions.length) {
-      renderEmpty(tbody);
-    } else {
-      tbody.replaceChildren.apply(tbody, sessions.map(sessionRow));
+    var shown = visibleSessions();
+    shownEl.textContent = shown.length + " of " + sessions.length + " shown";
+
+    if (!shown.length) {
+      var empty = document.createElement("tr");
+      empty.className = "empty";
+      var td = document.createElement("td");
+      td.colSpan = 9;
+      td.textContent = "No sessions recorded.";
+      empty.appendChild(td);
+      rowsEl.replaceChildren(empty);
+      return;
     }
 
-    renderMeta(sessions, trapped);
+    var nodes = [];
+    shown.forEach(function (session) {
+      sessionRow(session).forEach(function (row) { nodes.push(row); });
+    });
+    rowsEl.replaceChildren.apply(rowsEl, nodes);
   }
 
-  function fail(message) {
-    failures += 1;
-    var meta = document.getElementById("meta");
-    var err = document.createElement("span");
-    err.className = "err";
-    err.textContent = "api offline (" + failures + ")";
-    meta.replaceChildren(err, document.createTextNode(" - " + message));
+  function stamp() {
+    updatedEl.textContent = "updated " + new Date().toLocaleTimeString("en-GB");
+    updatedEl.className = "updated";
+  }
+
+  function schedule() {
+    if (paused) { return; }
+    window.clearTimeout(timer);
+    timer = window.setTimeout(tick, POLL_MS);
   }
 
   function tick() {
@@ -350,20 +393,44 @@
       })
       .then(function (data) {
         failures = 0;
-        lastPayload = data;
-        render(data);
+        payload = data;
+        render();
+        stamp();
       })
       .catch(function (err) {
-        fail(err && err.message ? err.message : "fetch failed");
+        failures += 1;
+        updatedEl.textContent = "api offline (" + failures + ")";
+        updatedEl.className = "updated bad";
       })
-      .then(function () {
-        window.setTimeout(tick, POLL_MS);
-      });
+      .then(schedule);
   }
 
+  function resume() {
+    paused = false;
+    pauseEl.textContent = "Pause";
+    tick();
+  }
+
+  pauseEl.addEventListener("click", function () {
+    if (paused) {
+      resume();
+      return;
+    }
+    paused = true;
+    pauseEl.textContent = "Resume";
+    window.clearTimeout(timer);
+    if (updatedEl.textContent.indexOf("paused") === -1) {
+      updatedEl.textContent = "paused at " + new Date().toLocaleTimeString("en-GB");
+      updatedEl.className = "updated";
+    }
+  });
+
+  filterEl.addEventListener("input", render);
+  trappedOnlyEl.addEventListener("change", render);
+
   document.getElementById("export").addEventListener("click", function () {
-    var payload = lastPayload || { active_sessions: 0, total_tokens_burned: 0, total_usd_burned: 0, sessions: [] };
-    var blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    var data = payload || { active_sessions: 0, total_tokens_burned: 0, total_usd_burned: 0, sessions: [] };
+    var blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
     var url = URL.createObjectURL(blob);
     var link = document.createElement("a");
     link.href = url;

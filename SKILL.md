@@ -31,6 +31,9 @@ PYTHONPATH=. python app/main.py
 - Trap server: `http://127.0.0.1:8080`. Expose this to the client you want to trap.
 - Dashboard: `http://127.0.0.1:9090`. Loopback only, do not publish.
 
+Behind a reverse proxy, start with `TARPIT_TRUST_PROXY=1` so the recorded IP
+comes from `X-Forwarded-For` (first valid address) or `X-Real-IP`.
+
 If your host UID is not 1000, start compose with `TARPIT_UID=$(id -u)
 TARPIT_GID=$(id -g) docker compose up -d` so the bind-mounted `logs/` directory
 stays writable.
@@ -38,8 +41,11 @@ stays writable.
 ## Read telemetry
 
 ```bash
-curl -s http://127.0.0.1:9090/api/stats | python3 -m json.tool
+curl -s 'http://127.0.0.1:9090/api/stats?limit=50' | python3 -m json.tool
 ```
+
+`limit` defaults to 200 and is capped at 5000. Totals and `active_sessions`
+always cover every session in memory.
 
 | Field | Meaning |
 | --- | --- |

@@ -29,6 +29,7 @@ from fastapi.responses import (
     StreamingResponse,
 )
 from rich.console import Console
+from rich.markup import escape as markup_escape
 
 from app import labyrinth
 from app.detector import is_trapped, score_request
@@ -50,12 +51,25 @@ MAX_SESSIONS = int(os.getenv("TARPIT_MAX_SESSIONS", "5000"))
 MAX_STORED_PATHS = 25
 MAX_PATH_CHARS = 512
 MAX_BODY_BYTES = int(os.getenv("TARPIT_MAX_BODY_BYTES", str(64 * 1024)))
+STATS_DEFAULT_LIMIT = 200
+STATS_MAX_LIMIT = 5000
+
+# Only trust X-Forwarded-For / X-Real-IP when explicitly enabled.
+TRUST_PROXY = os.getenv("TARPIT_TRUST_PROXY", "0").strip().lower() in ("1", "true", "yes", "on")
 
 HEALTH_PATHS = ("/health", "/healthz", "/ping")
 
 console = Console()
 
 _SAFE_FILENAME = re.compile(r"[^0-9A-Za-z.:-]")
+
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def sanitize_for_console(value: str, limit: int = 512) -> str:
+    """Strip control bytes and escape rich markup so request data stays literal."""
+
+    return markup_escape(_CONTROL_CHARS.sub("", str(value))[:limit])
 
 
 @dataclass
@@ -111,6 +125,18 @@ def is_valid_ip(value: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+def client_ip(request: Request) -> str:
+    if TRUST_PROXY:
+        forwarded = request.headers.get("x-forwarded-for", "")
+        first = forwarded.split(",")[0].strip()
+        if first and is_valid_ip(first):
+            return first
+        real = request.headers.get("x-real-ip", "").strip()
+        if real and is_valid_ip(real):
+            return real
+    return request.client.host if request.client else "unknown"
 
 
 async def read_body_limited(request: Request, limit: int) -> Tuple[bytes, bool]:
@@ -176,7 +202,7 @@ def _log(
     methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD"],
 )
 async def catch_all(full_path: str, request: Request):
-    ip = request.client.host if request.client else "unknown"
+    ip = client_ip(request)
     path = "/" + full_path.lstrip("/")
     query = request.url.query or ""
     now = time.time()
@@ -236,9 +262,13 @@ async def catch_all(full_path: str, request: Request):
     _log(ip, session, request, decoy.status, path, query, reasons, tokens)
 
     status_tag = "[bold red]TRAPPED[/bold red]" if session.trapped else "[yellow]PROBING[/yellow]"
-    reason_hint = f" [dim]({', '.join(reasons[:2])})[/dim]" if reasons else ""
+    reason_hint = (
+        f" [dim]({sanitize_for_console(', '.join(reasons[:2]), 160)})[/dim]" if reasons else ""
+    )
     console.print(
-        f"{status_tag} {ip} -> [cyan]{request.method} {path}[/cyan]{reason_hint} | "
+        f"{status_tag} {sanitize_for_console(ip, 64)} -> "
+        f"[cyan]{sanitize_for_console(request.method, 16)} "
+        f"{sanitize_for_console(path, 512)}[/cyan]{reason_hint} | "
         f"depth={session.requests} | score={session.suspicion_score} | "
         f"ctx_tokens={session.cumulative_context_tokens:,} | "
         f"burned~[green]${session.est_usd_burned:.4f}[/green]"
@@ -280,7 +310,11 @@ async def admin_health() -> JSONResponse:
 
 
 @admin_app.get("/api/stats")
-async def get_stats() -> JSONResponse:
+async def get_stats(limit: int = STATS_DEFAULT_LIMIT) -> JSONResponse:
+    limit = max(1, min(limit, STATS_MAX_LIMIT))
+    ordered = sorted(
+        SESSIONS.values(), key=lambda x: x.cumulative_context_tokens, reverse=True
+    )
     sessions_list = [
         {
             "ip": s.ip,
@@ -296,7 +330,7 @@ async def get_stats() -> JSONResponse:
             "first_seen": round(s.first_seen, 3),
             "last_seen": round(s.last_seen, 3),
         }
-        for s in sorted(SESSIONS.values(), key=lambda x: x.cumulative_context_tokens, reverse=True)
+        for s in ordered[:limit]
     ]
     return JSONResponse(
         {

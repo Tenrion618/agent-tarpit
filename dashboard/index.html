@@ -154,6 +154,13 @@
   .status.trapped { color: var(--cyan); border-color: var(--cyan); }
   .status.probing { color: var(--purple); border-color: var(--purple); }
   .empty td { color: var(--dim); text-align: center; padding: 28px 10px; letter-spacing: 0.08em; }
+  a.sigma {
+    color: var(--purple);
+    text-decoration: none;
+    border-bottom: 1px dotted var(--border);
+    white-space: nowrap;
+  }
+  a.sigma:hover { color: var(--cyan); border-bottom-color: var(--cyan); }
   .tokens { color: var(--cyan); }
   .usd { color: var(--purple); }
   footer { margin-top: 18px; font-size: 10px; color: var(--dim); letter-spacing: 0.06em; }
@@ -204,10 +211,11 @@
         <th>$</th>
         <th>Last URL</th>
         <th>User-Agent</th>
+        <th>Sigma</th>
       </tr>
     </thead>
     <tbody id="rows">
-      <tr class="empty"><td colspan="7">no sessions yet - point an agent at :8080</td></tr>
+      <tr class="empty"><td colspan="8">no sessions yet - point an agent at :8080</td></tr>
     </tbody>
   </table>
 
@@ -266,6 +274,15 @@
     uaCell.title = session.ua || "";
     tr.appendChild(uaCell);
 
+    var sigmaCell = document.createElement("td");
+    var sigmaLink = document.createElement("a");
+    sigmaLink.className = "sigma";
+    sigmaLink.href = "/api/export/sigma/" + encodeURIComponent(session.ip);
+    sigmaLink.title = "export Sigma rule";
+    sigmaLink.textContent = "sigma";
+    sigmaCell.appendChild(sigmaLink);
+    tr.appendChild(sigmaCell);
+
     return tr;
   }
 
@@ -273,7 +290,7 @@
     var tr = document.createElement("tr");
     tr.className = "empty";
     var td = document.createElement("td");
-    td.colSpan = 7;
+    td.colSpan = 8;
     td.textContent = "no sessions yet - point an agent at :8080";
     tr.appendChild(td);
     tbody.replaceChildren(tr);

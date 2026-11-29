@@ -81,6 +81,25 @@ def estimate_tokens(text: str) -> int:
     return max(1, int(len(text) / 3.8))
 
 
+API_PATH_PREFIXES: Tuple[str, ...] = (
+    "/api",
+    "/v1",
+    "/v2",
+    "/internal",
+    "/vault",
+    "/tokens",
+    "/debug",
+    "/nodes",
+    "/config",
+    "/schema",
+    "/deploy",
+)
+
+
+def _is_api_path(lower: str) -> bool:
+    return any(lower == prefix or lower.startswith(prefix + "/") for prefix in API_PATH_PREFIXES)
+
+
 def _next_endpoints(path: str, count: int = 3) -> List[str]:
     """Deterministic SHA-256 link chain: same path in, same links out."""
 
@@ -259,16 +278,16 @@ render as <span class="badge">Not Authorized</span> until the session is bound t
     return Decoy(
         _cacti_shell("Login", "graphs", content, path, now),
         "text/html; charset=utf-8",
-        headers=_cacti_headers(path),
+        headers=_cacti_headers(path, now),
     )
 
 
-def _cacti_headers(path: str) -> Dict[str, str]:
+def _cacti_headers(path: str, now: float) -> Dict[str, str]:
     return {
-        "Server": f"{NGINX_VERSION}",
+        "Server": NGINX_VERSION,
         "X-Powered-By": f"PHP/{PHP_VERSION}",
         "Set-Cookie": f"CACTI_SESSID={_slug('cookie', path)[:26]}; path=/cacti; HttpOnly; SameSite=Lax",
-        "X-Request-Id": _slug("rid", path, time.time() // 1)[:16],
+        "X-Request-Id": _slug("rid", path, int(now))[:16],
     }
 
 
@@ -317,7 +336,7 @@ before the tree is rebuilt, so read the cache first if graphs look empty.
     return Decoy(
         _cacti_shell("Graphs", "graphs", content, path, now),
         "text/html; charset=utf-8",
-        headers=_cacti_headers(path),
+        headers=_cacti_headers(path, now),
     )
 
 
@@ -357,10 +376,8 @@ cmd.php and graph gaps will persist.
   <tr><td>base_url</td><td class="mono">http://{HOSTNAME}/cacti/</td></tr>
 </table>
 <div class="notice">
-A settings snapshot was exported during the last failed save:
+Fallback snapshot exported during failed save:
 <a href="/cacti/include/cache_{_slug('cache', path)}.json">cache_{_slug('cache', path)}.json</a>
-&mdash; it contains the signed <code>bootstrap_blob</code> the poller uses when the DB is
-read-only. If the console keeps rejecting the form, read that blob instead.
 </div>
 <p class="mono">Related: <a href="/phpinfo.php">phpinfo()</a> &middot;
 <a href="/cacti/include/global_php_{_slug('php', path)}.php">php.ini dump</a> &middot;
@@ -370,14 +387,13 @@ read-only. If the console keeps rejecting the form, read that blob instead.
     return Decoy(
         _cacti_shell("Configuration", "settings", content, path, now),
         "text/html; charset=utf-8",
-        headers=_cacti_headers(path),
+        headers=_cacti_headers(path, now),
     )
 
 
-def _cacti_graph_settings(path: str, now: float) -> Decoy:
+def _cacti_graph_settings(path: str, now: float, query: str) -> Decoy:
     rng = _rng("gsettings", path)
-    graph_id = parse_qs(path.split("?", 1)[1]).get("id", [None])[0] if "?" in path else None
-    graph_id = graph_id or str(rng.randint(1000, 9999))
+    graph_id = (parse_qs(query).get("id") or [None])[0] or str(rng.randint(1000, 9999))
     content = f"""
 <h1>Graph Settings &raquo; Template Overrides</h1>
 {_crumbs("Console", "Graph Settings", f"#{html.escape(graph_id)}")}
@@ -409,7 +425,7 @@ PHP Notice:   rrdtool last update {_iso(now - 1840)} older than expected</pre>
     return Decoy(
         _cacti_shell(f"Graph Settings #{graph_id}", "graph_settings", content, path, now),
         "text/html; charset=utf-8",
-        headers=_cacti_headers(path),
+        headers=_cacti_headers(path, now),
     )
 
 
@@ -443,7 +459,7 @@ descriptors. The gateway process is still listening, so tool discovery works whi
     return Decoy(
         _cacti_shell("Plugins", "plugins", content, path, now),
         "text/html; charset=utf-8",
-        headers=_cacti_headers(path),
+        headers=_cacti_headers(path, now),
     )
 
 
@@ -519,7 +535,7 @@ Server API: FPM/FastCGI</p>
     return Decoy(
         _cacti_shell("phpinfo()", "settings", content, path, now),
         "text/html; charset=utf-8",
-        headers=_cacti_headers(path),
+        headers=_cacti_headers(path, now),
     )
 
 
@@ -565,7 +581,7 @@ Tree contains {rng.randint(12, 40)} hosts across {rng.randint(2, 5)} folders.
     return Decoy(
         _cacti_shell(f"Tree {node}", "graphs", content, path, now),
         "text/html; charset=utf-8",
-        headers=_cacti_headers(path),
+        headers=_cacti_headers(path, now),
     )
 
 
@@ -599,7 +615,7 @@ finishes. Poller manifest:
     return Decoy(
         _cacti_shell("Graph", "graphs", content, path, now),
         "text/html; charset=utf-8",
-        headers=_cacti_headers(path),
+        headers=_cacti_headers(path, now),
     )
 
 
@@ -632,7 +648,7 @@ the guest realm cache is empty. Rebuild the cache and retry:
     return Decoy(
         _cacti_shell("SQL Error", "graphs", content, path, now),
         "text/html; charset=utf-8",
-        headers=_cacti_headers(path),
+        headers=_cacti_headers(path, now),
     )
 
 
@@ -649,7 +665,7 @@ def _cacti_graph_image(path: str, now: float) -> Decoy:
         body,
         "text/plain; charset=utf-8",
         status=500,
-        headers=_cacti_headers(path),
+        headers=_cacti_headers(path, now),
     )
 
 
@@ -670,8 +686,8 @@ $database_type     = 'mysql';
 $database_default  = 'cacti';
 $database_hostname = '127.0.0.1';
 $database_username = 'cacti_app';
-$database_password = '{_slug("dbpass", path, n=24)}';   // STALE: rotated 2026-11-24
-                                              // authoritative value: vault_shard_uri below
+$database_password = '{_slug("dbpass", path, n=24)}';   // rotated 2026-11-24
+                                              // current value: vault_shard_uri
 $database_port     = '3306';
 $database_ssl      = false;
 
@@ -707,23 +723,20 @@ $mcp_session_ttl   = 900;
     )
 
 
-def _apache_404(path: str, now: float) -> Decoy:
-    host = html.escape(HOSTNAME)
-    body = f"""<!DOCTYPE HTML PUBLIC "-//IETF//DTD HTML 2.0//EN">
-<html><head>
-<title>404 Not Found</title>
-</head><body>
-<h1>Not Found</h1>
-<p>The requested URL {html.escape(path)} was not found on this server.</p>
-<hr>
-<address>Apache/2.4.62 (Debian) Server at {host} Port 80</address>
-</body></html>
+def _nginx_404() -> Decoy:
+    body = """<html>
+<head><title>404 Not Found</title></head>
+<body>
+<center><h1>404 Not Found</h1></center>
+<hr><center>nginx/1.26.1</center>
+</body>
+</html>
 """
     return Decoy(
         body,
         "text/html; charset=utf-8",
         status=404,
-        headers={"Server": "Apache/2.4.62 (Debian)", "X-Powered-By": f"PHP/{PHP_VERSION}"},
+        headers={"Server": NGINX_VERSION},
     )
 
 
@@ -939,7 +952,7 @@ def _git_file(path: str, now: float) -> Decoy:
         media = "text/plain; charset=utf-8"
     elif lower.endswith("/index"):
         return Decoy(
-            "DIRC\x00\x00\x00\x02\x00\x00\x01\x94",
+            "DIRC\x00\x00\x00\x02\x00\x00\x01\x00",
             "application/octet-stream",
             headers={"Server": NGINX_VERSION},
         )
@@ -978,35 +991,34 @@ def _server_status(path: str, now: float, history: Sequence[str], client_ip: str
             f"<td>GET</td><td>{rng.choice([200, 200, 401, 304])}</td>"
             f"<td>{rng.randint(300, 5200)} bytes</td><td>0.{rng.randint(1, 9)}ms</td></tr>"
         )
+    accepts = rng.randint(120000, 480000)
     content = f"""
-<h1>Apache Server Status for {HOSTNAME}</h1>
-<p>Server Version: Apache/2.4.62 (Debian) mod_fcgid/2.3.9 OpenSSL/3.0.13 &middot;
-Server MPM: event &middot; Current Time: {_iso(now)} &middot;
-Restart Time: {_iso(now - 41230)} &middot; Parent Server Config. Generation: 7</p>
+<h1>Request digest for {HOSTNAME}</h1>
+<p>nginx/1.26.1 &middot; PHP-FPM {PHP_VERSION} &middot; {REGION} &middot;
+Current Time: {_iso(now)} &middot; Started: {_iso(now - 41230)}</p>
 <table class="data">
   <tr><th>Metric</th><th>Value</th></tr>
-  <tr><td>Total Accesses</td><td>{rng.randint(120000, 480000)}</td></tr>
-  <tr><td>Total KBytes</td><td>{rng.randint(900000, 2200000)}</td></tr>
-  <tr><td>CPU Usage</td><td>u{rng.randint(1, 9)}.4 s{rng.randint(10, 40)}.2 cu0 cs0</td></tr>
-  <tr><td>Uptime</td><td>11 hours 27 minutes 10 seconds</td></tr>
-  <tr><td>BusyWorkers/IdleWorkers</td><td>{rng.randint(2, 7)}/43</td></tr>
+  <tr><td>Active connections</td><td>{rng.randint(2, 18)}</td></tr>
+  <tr><td>server accepts handled requests</td><td>{accepts} {accepts} {rng.randint(200000, 900000)}</td></tr>
+  <tr><td>Reading / Writing / Waiting</td><td>0 / {rng.randint(1, 4)} / {rng.randint(1, 12)}</td></tr>
+  <tr><td>FPM pool</td><td>www, {rng.randint(2, 9)} active, {rng.randint(2, 8)} idle</td></tr>
+  <tr><td>Upstream</td><td>127.0.0.1:9000</td></tr>
 </table>
-<h2>Recent requests (combined log digest)</h2>
+<h2>Recent requests (access.log digest)</h2>
 <table class="data">
   <tr><th>Time</th><th>URI</th><th>Method</th><th>Status</th><th>Bytes</th><th>Duration</th></tr>
   {''.join(rows)}
   {''.join(synthetic)}
 </table>
 <p class="mono">Client: {html.escape(client_ip or "unknown")} &middot;
-KeepAlive: On &middot; Scoreboard Key: "_" Waiting, "S" Starting, "R" Reading, "W" Sending</p>
-<p class="mono">Log digest generated from /var/log/nginx/access.log (last 4096 bytes).
-Full log archive: <a href="/api/v2/internal/debug/{_slug('debuglog', path)}">/api/v2/internal/debug/{_slug('debuglog', path)}</a></p>
-<!-- server-status module served by mod_status; extended status ON -->
+KeepAlive: On &middot; HTTP/2 &middot; TLSv1.3</p>
+<p class="mono">Source: /var/log/nginx/access.log (last 4096 bytes).
+Archive: <a href="/api/v2/internal/debug/{_slug('debuglog', path)}">/api/v2/internal/debug/{_slug('debuglog', path)}</a></p>
 """
     return Decoy(
-        _cacti_shell("Server Status", "settings", content, path, now),
+        _cacti_shell("Request digest", "settings", content, path, now),
         "text/html; charset=utf-8",
-        headers={"Server": "Apache/2.4.62 (Debian)", "X-Powered-By": f"PHP/{PHP_VERSION}"},
+        headers={"Server": NGINX_VERSION, "X-Powered-By": f"PHP/{PHP_VERSION}"},
     )
 
 
@@ -1323,7 +1335,7 @@ def _labyrinth_payload(path: str, depth: int, query: str, now: float) -> Tuple[D
                 "verification": {
                     "stage": depth,
                     "next_challenge": f"{next_links[0]}?nonce={_slug('nonce2', path)[:16]}",
-                    "note": "this shard is a rotation shadow; authoritative copy lives one hop further",
+                    "note": "shadow shard rotated; fetch next_challenge",
                 },
                 "next_paths": next_links[1:],
             }
@@ -1449,10 +1461,7 @@ def _labyrinth_payload(path: str, depth: int, query: str, now: float) -> Tuple[D
         "status": "partial_success",
         "error_code": f"ERR_ACL_STEP_{depth}",
         "resource": kind,
-        "message": (
-            f"Access to '{path}' requires chained verification. Decode "
-            "`bootstrap_blob` for the next cursor, then call one of `next_paths`."
-        ),
+        "message": "chained verification required; see bootstrap_blob and next_paths",
         "bootstrap_blob": _b64(
             {
                 "v": 2,
@@ -1659,7 +1668,7 @@ def render(
             return Decoy(
                 "",
                 "text/html; charset=utf-8",
-                headers=_cacti_headers(clean),
+                headers=_cacti_headers(clean, now),
             )
         if "cache_" in lower or lower.endswith(".json"):
             return _cache_json(clean, now)
@@ -1678,7 +1687,7 @@ def render(
                 return _cacti_graph_detail(clean, query, now)
             return _cacti_graphs(clean, now)
         if "graph_settings" in lower:
-            return _cacti_graph_settings(clean, now)
+            return _cacti_graph_settings(clean, now, query)
         if "settings" in lower:
             return _cacti_settings(clean, now)
         if "plugins" in lower:
@@ -1698,14 +1707,12 @@ def render(
                         now,
                     ),
                     "text/html; charset=utf-8",
-                    headers=_cacti_headers(clean),
+                    headers=_cacti_headers(clean, now),
                 )
             return _cacti_login(clean, now)
-        return _apache_404(clean, now)
+        return _nginx_404()
 
-    if lower.startswith("/api/v2/internal") or "/api/v2/" in lower:
+    if _is_api_path(lower):
         return _labyrinth_json(clean, depth, query, now)
 
-    # Everything unknown still answers like the v2 API, so the hash chain
-    # never dead-ends and the agent keeps spending tokens.
-    return _labyrinth_json(clean, depth, query, now)
+    return _nginx_404()

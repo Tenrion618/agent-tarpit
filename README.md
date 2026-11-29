@@ -32,7 +32,8 @@ LLM_MODEL=qwen3.8-27b \
 python scripts/test_attacker.py --steps 15 --out docs/benchmark_qwen.json
 ```
 
-Per-step trace for run 4: `docs/benchmark_qwen.json`.
+Per-step trace for run 4: `docs/benchmark_qwen.json`. The harness needs `httpx`
+from `requirements-dev.txt`.
 
 ## Quick start
 
@@ -84,6 +85,7 @@ Configuration:
 | `TARPIT_PRICE_PER_1M` | 5.0 | input-token price used for the cost estimate |
 | `TARPIT_MAX_SESSIONS` | 5000 | session cap, least-recently-seen evicted |
 | `TARPIT_MAX_BODY_BYTES` | 65536 | request body cap, larger bodies get 413 |
+| `TARPIT_TRUST_PROXY` | 0 | take the client IP from `X-Forwarded-For` (first valid) or `X-Real-IP` |
 
 ## How it works
 

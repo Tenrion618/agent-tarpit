@@ -50,11 +50,12 @@ def test_dashboard_never_assigns_innerhtml():
     assert "createElement" in DASHBOARD
 
 
-def test_html_pages_escape_path():
+def test_unknown_cacti_path_is_nginx_404_without_reflection():
     decoy = labyrinth.render("/cacti/<script>alert(1)</script>.php", now=1000.0)
     assert decoy.status == 404
-    assert "<script>alert(1)</script>" not in decoy.body
-    assert "&lt;script&gt;" in decoy.body
+    assert decoy.headers["Server"] == "nginx/1.26.1"
+    assert "<script>" not in decoy.body
+    assert "Apache" not in decoy.body
 
 
 def test_tree_node_is_encoded_in_links():
@@ -77,16 +78,136 @@ def test_server_status_escapes_history():
     assert "&lt;img src=x" in decoy.body
 
 
-def test_hostile_user_agent_stored_verbatim_and_served_as_json(client, admin):
+def test_hostile_user_agent_stored_verbatim_and_served_escaped(client, admin):
     payload = "<script>alert(1)</script>"
     response = client.get("/%3Cscript%3Ealert(1)%3C/script%3E", headers={"User-Agent": payload})
-    assert response.status_code == 200
-    assert "application/json" in response.headers["content-type"]
-    json.loads(response.text)
+    assert response.status_code == 404
+    assert "text/html" in response.headers["content-type"]
+    assert "<script>" not in response.text
 
     stats = admin.get("/api/stats").json()
     session = next(s for s in stats["sessions"] if s["ua"] == payload)
     assert "<script>alert(1)</script>" in session["last_path"]
+
+
+def test_console_output_is_markup_and_ansi_safe():
+    from rich.text import Text
+
+    raw = "[/cyan][bold red]x[/bold red]\x1b[31m"
+    out = main.sanitize_for_console(raw)
+    assert "\x1b" not in out
+
+    rendered = Text.from_markup(out)
+    assert rendered.plain == "[/cyan][bold red]x[/bold red][31m"
+    assert rendered.spans == []
+
+
+def test_hostile_markup_path_does_not_break_server(client):
+    response = client.get("/api/v1/a[/cyan][bold red]x[/bold red]")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/json")
+
+
+# ---------------------------------------------------------------------------
+# Routing
+# ---------------------------------------------------------------------------
+
+
+def test_soft_404_only_for_known_api_prefixes():
+    assert labyrinth.render("/random-probe-123", now=1000.0).status == 404
+    assert labyrinth.render("/cacti/index.php", now=1000.0).status == 200
+
+    for path in (
+        "/api/v1/x",
+        "/v1/x",
+        "/v2/x",
+        "/internal/x",
+        "/vault",
+        "/tokens/x",
+        "/debug/x",
+        "/nodes/x",
+        "/config/x",
+        "/schema/x",
+        "/deploy/x",
+    ):
+        decoy = labyrinth.render(path, now=1000.0)
+        assert decoy.media_type.startswith("application/json"), path
+
+
+def test_404_and_status_page_use_nginx_engine():
+    missing = labyrinth.render("/nope-nope", now=1000.0)
+    assert missing.status == 404
+    assert missing.headers["Server"] == "nginx/1.26.1"
+    assert "Apache" not in missing.body
+
+    status = labyrinth.render("/server-status", now=1000.0)
+    assert status.headers["Server"] == "nginx/1.26.1"
+    assert "nginx/1.26.1" in status.body
+    assert "Apache" not in status.body
+
+
+def test_git_index_is_pure_ascii():
+    body = labyrinth.render("/.git/index", now=1000.0).body
+    body.encode("ascii")
+    assert body.startswith("DIRC")
+
+
+def test_graph_settings_reads_id_from_query():
+    decoy = labyrinth.render(
+        "/cacti/graph_settings.php", query="tab=general&id=4242", now=1000.0
+    )
+    assert "id=4242" in decoy.body
+    assert decoy.body.count("4242") >= 2
+
+
+# ---------------------------------------------------------------------------
+# Client IP and stats pagination
+# ---------------------------------------------------------------------------
+
+
+def test_trust_proxy_disabled_ignores_forwarded_headers(client):
+    client.get(
+        "/cacti/graph_view.php",
+        headers={"X-Forwarded-For": "203.0.113.5", "X-Real-IP": "203.0.113.6"},
+    )
+    assert set(main.SESSIONS) == {"testclient"}
+
+
+def test_trust_proxy_uses_first_forwarded_address(monkeypatch, client):
+    monkeypatch.setattr(main, "TRUST_PROXY", True)
+    client.get(
+        "/cacti/graph_view.php",
+        headers={"X-Forwarded-For": "198.51.100.7, 10.0.0.1"},
+    )
+    assert "198.51.100.7" in main.SESSIONS
+
+
+def test_trust_proxy_falls_back_on_invalid_header(monkeypatch, client):
+    monkeypatch.setattr(main, "TRUST_PROXY", True)
+    client.get(
+        "/cacti/graph_view.php",
+        headers={"X-Forwarded-For": "not-an-ip", "X-Real-IP": "203.0.113.9"},
+    )
+    assert "203.0.113.9" in main.SESSIONS
+
+    client.get("/cacti/graph_view.php", headers={"X-Forwarded-For": "nope"})
+    assert "testclient" in main.SESSIONS
+
+
+def test_stats_limit_slices_but_totals_cover_all(admin):
+    for index, tokens in enumerate((1000, 2000, 3000), start=1):
+        session = main.SessionStats(ip=f"10.0.0.{index}")
+        session.cumulative_context_tokens = tokens
+        main.SESSIONS[session.ip] = session
+
+    payload = admin.get("/api/stats?limit=2").json()
+    assert payload["active_sessions"] == 3
+    assert payload["total_tokens_burned"] == 6000
+    assert len(payload["sessions"]) == 2
+
+    assert len(admin.get("/api/stats?limit=0").json()["sessions"]) == 1
+    assert len(admin.get("/api/stats?limit=-5").json()["sessions"]) == 1
+    assert len(admin.get("/api/stats?limit=99999").json()["sessions"]) == 3
 
 
 # ---------------------------------------------------------------------------
@@ -126,6 +247,14 @@ def test_sigma_excludes_non_ip_characters_from_title():
     assert parsed["status"] == "experimental"
     assert "selection_ip" not in parsed["detection"]
     assert parsed["detection"]["condition"] == "selection_paths"
+
+
+def test_sigma_export_accepts_encoded_ipv6(admin):
+    main.SESSIONS["::1"] = main.SessionStats(ip="::1", paths=["/cacti/"])
+    response = admin.get("/api/export/sigma/%3A%3A1")
+    assert response.status_code == 200
+    payload = yaml.safe_load(response.text)
+    assert payload["detection"]["selection_ip"]["c-ip"] == "::1"
 
 
 def test_sigma_export_status_codes(admin):

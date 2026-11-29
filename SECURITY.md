@@ -45,6 +45,10 @@ to `127.0.0.1:8080`.
 Apply the same retention policy as your web server access log. The application
 only appends.
 
+With `TARPIT_TRUST_PROXY=1` the first valid `X-Forwarded-For` address (or
+`X-Real-IP`) is recorded instead of the socket address. Enable it only behind a
+proxy that overwrites those headers.
+
 Per-session memory is bounded:
 
 - `TARPIT_MAX_SESSIONS` (default 5000), least-recently-seen session evicted

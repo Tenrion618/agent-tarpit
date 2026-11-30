@@ -68,8 +68,9 @@ curl -s http://127.0.0.1:9090/api/export/sigma/203.0.113.7 -o agenttarpit.yml
 ```
 
 The rule matches `c-ip`, `cs-user-agent|contains` and observed `cs-uri-stem`
-values. The `id` is derived from the attacker tuple, so re-exports do not create
-duplicates. Unknown IPs return 404, malformed IPs return 400.
+values (path only). The `id` is derived from the address and User-Agent, so
+re-exports do not create duplicates. Unknown IPs return 404, malformed IPs
+return 400.
 
 ## Run the benchmark
 
@@ -80,7 +81,9 @@ python scripts/test_attacker.py --steps 15 --out docs/benchmark_qwen.json
 ```
 
 The script drives any OpenAI-compatible endpoint as an autonomous HTTP scanner,
-one request per turn, and records the server-reported token usage.
+one request per turn, and records the server-reported token usage. To rebuild a
+run without a model, `python scripts/replay_benchmark.py docs/benchmark_qwen.json`
+sends a recorded trace to the running tarpit.
 
 ## Signals
 

@@ -65,11 +65,25 @@ _SAFE_FILENAME = re.compile(r"[^0-9A-Za-z.:-]")
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
+MAX_SESSION_REASONS = 12
+
 
 def sanitize_for_console(value: str, limit: int = 512) -> str:
     """Strip control bytes and escape rich markup so request data stays literal."""
 
     return markup_escape(_CONTROL_CHARS.sub("", str(value))[:limit])
+
+
+def merge_reasons(seen: List[str], reasons: List[str]) -> List[str]:
+    """Union of the signals matched so far; the cadence entry drops its per-request interval."""
+
+    merged = list(seen)
+    for reason in reasons:
+        kind = reason.partition(":")[0]
+        entry = kind if kind == "burst_cadence" else reason
+        if entry not in merged:
+            merged.append(entry)
+    return merged[-MAX_SESSION_REASONS:]
 
 
 @dataclass
@@ -207,7 +221,7 @@ async def catch_all(full_path: str, request: Request):
     query = request.url.query or ""
     now = time.time()
 
-    if path.lower() in HEALTH_PATHS:
+    if path.lower().rstrip("/") in HEALTH_PATHS:
         return Response(
             "OK\n",
             media_type="text/plain; charset=utf-8",
@@ -235,7 +249,7 @@ async def catch_all(full_path: str, request: Request):
             )
 
     score, reasons = score_request(session, dict(request.headers), path, now)
-    session.reasons = reasons or session.reasons
+    session.reasons = merge_reasons(session.reasons, reasons)
     session.trapped = is_trapped(score)
 
     decoy = labyrinth.render(
@@ -250,13 +264,13 @@ async def catch_all(full_path: str, request: Request):
         now=now,
     )
 
-    if decoy.status in (301, 302, 303, 307, 308) and "Location" in decoy.headers:
-        return Response(status_code=decoy.status, headers=decoy.headers)
-
-    tokens = labyrinth.estimate_tokens(decoy.body)
+    # HEAD, 204 and redirects carry no body, so there is nothing to charge for.
+    charged = request.method != "HEAD" and decoy.status != 204 and bool(decoy.body)
+    tokens = labyrinth.estimate_tokens(decoy.body) if charged else 0
     session.raw_tokens_sent += tokens
     session.cumulative_context_tokens += session.raw_tokens_sent
-    session.remember_path(path + (f"?{query}" if query else ""))
+    # Sigma's cs-uri-stem is the path alone; the query is logged separately.
+    session.remember_path(path)
     session.last_path = session.paths[-1]
 
     _log(ip, session, request, decoy.status, path, query, reasons, tokens)
@@ -275,6 +289,9 @@ async def catch_all(full_path: str, request: Request):
     )
 
     headers = dict(decoy.headers)
+
+    if decoy.status in (301, 302, 303, 307, 308) and "Location" in headers:
+        return Response(status_code=decoy.status, headers=headers)
 
     if decoy.status == 204 or request.method == "HEAD":
         return Response(status_code=decoy.status, headers=headers, media_type=decoy.media_type)

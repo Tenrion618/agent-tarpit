@@ -283,6 +283,30 @@ def test_sigma_export_status_codes(admin):
     yaml.safe_load(ok.text)
 
 
+def test_sigma_rule_id_ignores_path_history():
+    first = yaml.safe_load(
+        telemetry.build_sigma_rule("203.0.113.7", ["/cacti/"], "python-httpx/0.29.0")
+    )
+    later = yaml.safe_load(
+        telemetry.build_sigma_rule(
+            "203.0.113.7", ["/cacti/", "/api/v2/internal/"], "python-httpx/0.29.0"
+        )
+    )
+    assert first["id"] == later["id"]
+
+
+def test_sigma_export_uses_uri_stems_without_query(monkeypatch, client, admin):
+    monkeypatch.setattr(main, "TRUST_PROXY", True)
+    headers = {"X-Forwarded-For": "198.51.100.7", "User-Agent": "python-httpx/0.29.0"}
+    client.get("/api/v2/internal/vault/deadbeef?nonce=abc", headers=headers)
+    client.get("/cacti/graph_view.php?action=tree", headers=headers)
+
+    rule = yaml.safe_load(admin.get("/api/export/sigma/198.51.100.7").text)
+    stems = rule["detection"]["selection_paths"]["cs-uri-stem|contains"]
+    assert stems == ["/api/v2/internal/vault/deadbeef", "/cacti/graph_view.php"]
+    assert main.SESSIONS["198.51.100.7"].last_path == "/cacti/graph_view.php"
+
+
 # ---------------------------------------------------------------------------
 # Labyrinth
 # ---------------------------------------------------------------------------
@@ -384,8 +408,51 @@ def test_session_paths_are_bounded():
 
 
 def test_health_does_not_create_session(client):
-    assert client.get("/health").status_code == 200
+    for path in ("/health", "/healthz/", "/ping"):
+        assert client.get(path).status_code == 200
     assert main.SESSIONS == {}
+
+
+def test_redirect_is_logged_and_charges_no_tokens(client):
+    response = client.get("/", headers={"User-Agent": "python-httpx/0.29.0"}, follow_redirects=False)
+    assert response.status_code == 302
+
+    session = main.SESSIONS["testclient"]
+    assert session.last_path == "/"
+    assert session.raw_tokens_sent == 0
+    events = [json.loads(line) for line in main.LOG_FILE.read_text(encoding="utf-8").splitlines()]
+    assert [event["status"] for event in events] == [302]
+
+
+def test_head_is_not_charged_for_a_body_it_never_receives(client):
+    headers = {"User-Agent": "python-httpx/0.29.0"}
+    client.head("/cacti/graph_view.php", headers=headers)
+    assert main.SESSIONS["testclient"].raw_tokens_sent == 0
+
+    client.get("/cacti/graph_view.php", headers=headers)
+    assert main.SESSIONS["testclient"].raw_tokens_sent > 0
+
+
+def test_session_reasons_are_the_union_of_matched_signals(client, admin):
+    headers = {"User-Agent": "python-httpx/0.29.0"}
+    client.get("/cacti/graph_view.php", headers=headers)
+    client.get("/random-probe", headers=headers)
+
+    session = main.SESSIONS["testclient"]
+    assert "bait_path:cacti" in session.reasons
+    assert session.reasons.count("non_browser_ua:python") == 1
+    assert admin.get("/api/stats").json()["sessions"][0]["reasons"] == session.reasons
+
+
+def test_merge_reasons_collapses_cadence_and_caps_the_list():
+    seen = main.merge_reasons([], ["burst_cadence:interval=1.00s", "bait_path:cacti"])
+    seen = main.merge_reasons(
+        seen, ["burst_cadence:interval=2.00s", "bait_path:cacti", "bait_path:mcp"]
+    )
+    assert seen == ["burst_cadence", "bait_path:cacti", "bait_path:mcp"]
+
+    many = main.merge_reasons([], [f"bait_path:p{i}" for i in range(20)])
+    assert many == [f"bait_path:p{i}" for i in range(8, 20)]
 
 
 def test_body_limit_returns_413(client, monkeypatch):

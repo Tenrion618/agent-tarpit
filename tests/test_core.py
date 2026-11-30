@@ -561,3 +561,51 @@ def test_replay_cli_exits_nonzero_on_status_drift(tmp_path, monkeypatch, capsys)
 
     assert replay_benchmark.main([str(trace), "--pace", "0"]) == 1
     assert "recorded status was 200" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# Attacker harness
+# ---------------------------------------------------------------------------
+
+
+def test_attacker_harness_sends_bearer_token_and_follows_the_action(monkeypatch, tmp_path):
+    from scripts import test_attacker
+
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.host, request.headers.get("authorization"), request.url.path))
+        if request.url.path == "/v1/chat/completions":
+            turn = sum(1 for m in json.loads(request.content)["messages"] if m["role"] == "assistant")
+            reply = {"thought": "follow the chain", "method": "GET", "path": f"/step/{turn + 1}"}
+            return httpx.Response(
+                200,
+                json={
+                    "usage": {"prompt_tokens": 100 + turn, "completion_tokens": 5},
+                    "choices": [{"message": {"content": json.dumps(reply)}}],
+                },
+            )
+        return httpx.Response(200, text="ok")
+
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        test_attacker.httpx,
+        "Client",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler)),
+    )
+    monkeypatch.setenv("LLM_URL", "http://llm.test/v1/chat/completions")
+    monkeypatch.setenv("LLM_API_KEY", " secret-key ")
+    monkeypatch.setenv("TARGET_URL", "http://tarpit.test")
+    out = tmp_path / "bench.json"
+
+    assert test_attacker.main(["--steps", "2", "--out", str(out), "--note", "test double"]) == 0
+
+    llm_calls = [call for call in seen if call[0] == "llm.test"]
+    assert [call[1] for call in llm_calls] == ["Bearer secret-key", "Bearer secret-key"]
+    assert [call[2] for call in seen if call[0] == "tarpit.test"] == ["/step/1", "/step/2"]
+
+    result = json.loads(out.read_text(encoding="utf-8"))
+    assert result["steps_completed"] == 2
+    assert result["prompt_tokens"] == 201
+    assert result["note"] == "test double"
+    assert result["trace"][1]["path"] == "/step/2"

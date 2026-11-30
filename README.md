@@ -86,6 +86,7 @@ Configuration:
 | `TARPIT_MAX_SESSIONS` | 5000 | session cap, least-recently-seen evicted |
 | `TARPIT_MAX_BODY_BYTES` | 65536 | request body cap, larger bodies get 413 |
 | `TARPIT_TRUST_PROXY` | 0 | take the client IP from `X-Forwarded-For` (first valid) or `X-Real-IP` |
+| `TARPIT_ALLOWLIST` | (empty) | comma-separated IPs or CIDRs that are served and logged but never scored, e.g. `192.0.2.10,10.0.0.0/8` |
 
 ## How it works
 
@@ -100,7 +101,7 @@ Detection is a per-session score built from five heuristics:
 | +4 | recursion into `/api/v2/internal/` or `/cacti/api/v1/` |
 
 A session is marked `TRAPPED` at score 7. Browser-like clients hitting non-bait
-paths stay below it.
+paths stay below it, and addresses in `TARPIT_ALLOWLIST` are never scored at all.
 
 Decoys cover Cacti 1.2.31, PHP-FPM 8.3.6, an exposed MCP gateway and a
 half-migrated `/api/v2`. Each response advertises new endpoints hashed from the

@@ -68,6 +68,25 @@ _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 MAX_SESSION_REASONS = 12
 
 
+def load_allowlist(raw: str) -> List[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    """Parse TARPIT_ALLOWLIST: comma-separated addresses or CIDR blocks."""
+
+    networks = []
+    for item in raw.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        try:
+            networks.append(ipaddress.ip_network(item, strict=False))
+        except ValueError:
+            print(f"agenttarpit: ignoring allowlist entry {item!r}", file=sys.stderr)
+    return networks
+
+
+# Served and logged like any other client, but never scored: uptime checks, CI, your own browser.
+ALLOWLIST = tuple(load_allowlist(os.getenv("TARPIT_ALLOWLIST", "")))
+
+
 def sanitize_for_console(value: str, limit: int = 512) -> str:
     """Strip control bytes and escape rich markup so request data stays literal."""
 
@@ -139,6 +158,14 @@ def is_valid_ip(value: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+def is_allowlisted(ip: str) -> bool:
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return any(address in network for network in ALLOWLIST)
 
 
 def client_ip(request: Request) -> str:
@@ -248,7 +275,9 @@ async def catch_all(full_path: str, request: Request):
                 headers={"Server": labyrinth.NGINX_VERSION, "Connection": "close"},
             )
 
-    score, reasons = score_request(session, dict(request.headers), path, now)
+    score, reasons = score_request(
+        session, dict(request.headers), path, now, scored=not is_allowlisted(ip)
+    )
     session.reasons = merge_reasons(session.reasons, reasons)
     session.trapped = is_trapped(score)
 

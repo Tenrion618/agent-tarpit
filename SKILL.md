@@ -29,7 +29,7 @@ PYTHONPATH=. python app/main.py
 ```
 
 - Trap server: `http://127.0.0.1:8080`. Expose this to the client you want to trap.
-- Dashboard: `http://127.0.0.1:9090`. Loopback only, do not publish.
+- Dashboard: `http://127.0.0.1:9090`. Published on the host loopback only, do not expose it further.
 
 Behind a reverse proxy, start with `TARPIT_TRUST_PROXY=1` so the recorded IP
 comes from `X-Forwarded-For` (first valid address) or `X-Real-IP`.
@@ -99,6 +99,8 @@ the first request.
 ## Operations
 
 - Keep the dashboard on `127.0.0.1`. It has no auth by design.
+- `TARPIT_ALLOWLIST` (comma-separated IPs or CIDRs) keeps uptime checks and CI
+  out of the score: they are served and logged, never `trapped`.
 - `logs/trapped_sessions.jsonl` is append-only and safe to tail or ship. Paths
   are truncated to 512 characters, request bodies are capped by
   `TARPIT_MAX_BODY_BYTES` (default 64 KiB).

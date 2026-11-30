@@ -1,3 +1,4 @@
+import ipaddress
 import json
 from pathlib import Path
 
@@ -194,6 +195,29 @@ def test_trust_proxy_falls_back_on_invalid_header(monkeypatch, client):
     assert "testclient" in main.SESSIONS
 
 
+def test_allowlist_parses_addresses_and_cidrs(capsys):
+    networks = main.load_allowlist(" 10.0.0.1/24, 2001:db8::/32,, bogus ")
+    assert [str(network) for network in networks] == ["10.0.0.0/24", "2001:db8::/32"]
+    assert "bogus" in capsys.readouterr().err
+
+
+def test_allowlisted_address_is_served_but_never_scored(monkeypatch, client, admin):
+    monkeypatch.setattr(main, "TRUST_PROXY", True)
+    monkeypatch.setattr(main, "ALLOWLIST", (ipaddress.ip_network("198.51.100.0/24"),))
+    headers = {"X-Forwarded-For": "198.51.100.7", "User-Agent": "python-httpx/0.29.0"}
+
+    assert client.get("/cacti/graph_view.php", headers=headers).status_code == 200
+    session = main.SESSIONS["198.51.100.7"]
+    assert session.requests == 1
+    assert session.suspicion_score == 0
+    assert admin.get("/api/stats").json()["sessions"][0]["trapped"] is False
+
+    # Outside the allowlist the same probes score again, on the same session.
+    monkeypatch.setattr(main, "ALLOWLIST", ())
+    client.get("/cacti/graph_view.php", headers=headers)
+    assert session.suspicion_score > 0
+
+
 def test_stats_limit_slices_but_totals_cover_all(admin):
     for index, tokens in enumerate((1000, 2000, 3000), start=1):
         session = main.SessionStats(ip=f"10.0.0.{index}")
@@ -385,6 +409,17 @@ def test_detector_traps_agent():
     assert is_trapped(score)
     assert any(r.startswith("bait_path") for r in reasons)
     assert any(r.startswith("non_browser_ua") for r in reasons)
+
+
+def test_detector_advances_counters_without_scoring():
+    session = FakeSession()
+    session.suspicion_score = 3
+    score, reasons = score_request(
+        session, {"user-agent": "python-httpx"}, "/cacti/graph_view.php", 1001.0, scored=False
+    )
+    assert (score, reasons) == (3, [])
+    assert session.requests == 1
+    assert session.last_path == "/cacti/graph_view.php"
 
 
 def test_session_limit_evicts_oldest(monkeypatch):

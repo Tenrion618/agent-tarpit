@@ -2,6 +2,7 @@ import ipaddress
 import json
 from pathlib import Path
 
+import httpx
 import pytest
 import yaml
 from fastapi.testclient import TestClient
@@ -506,3 +507,57 @@ def test_mcp_initialize_round_trip(client):
     payload = response.json()
     assert payload["result"]["serverInfo"]["name"] == "internal-ops-mcp"
     assert response.headers["mcp-session-id"] == "abc"
+
+
+# ---------------------------------------------------------------------------
+# Replay
+# ---------------------------------------------------------------------------
+
+
+def test_replay_repeats_the_trace_and_formats_each_step():
+    from scripts import replay_benchmark
+
+    trace = [
+        {"step": 1, "path": "/cacti/graph_view.php", "status": 200, "thought": "start", "prompt_tokens": 108},
+        {"step": 2, "path": "/gone", "status": 200, "thought": "next", "prompt_tokens": 1805},
+    ]
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(200 if request.url.path == "/cacti/graph_view.php" else 404)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        running = 0
+        lines = []
+        for recorded in trace:
+            live = replay_benchmark.replay_step(
+                client, "http://tarpit", recorded, {"X-Forwarded-For": "198.51.100.20"}
+            )
+            running += recorded["prompt_tokens"]
+            lines.extend(replay_benchmark.format_step(live, recorded, running))
+
+    assert seen == ["http://tarpit/cacti/graph_view.php", "http://tarpit/gone"]
+    assert lines[0] == "[01] start"
+    assert lines[1].startswith("     GET /cacti/graph_view.php -> 200")
+    assert lines[1].endswith("prompt 108   total 108")
+    assert lines[-1].startswith("     GET /gone -> 404")
+    assert lines[-1].endswith("prompt 1,805   total 1,913")
+
+
+def test_replay_cli_exits_nonzero_on_status_drift(tmp_path, monkeypatch, capsys):
+    from scripts import replay_benchmark
+
+    trace = tmp_path / "trace.json"
+    trace.write_text(json.dumps({"label": "m", "trace": [{"step": 1, "path": "/gone", "status": 200}]}))
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        replay_benchmark.httpx,
+        "Client",
+        lambda **kwargs: real_client(
+            transport=httpx.MockTransport(lambda request: httpx.Response(404))
+        ),
+    )
+
+    assert replay_benchmark.main([str(trace), "--pace", "0"]) == 1
+    assert "recorded status was 200" in capsys.readouterr().out

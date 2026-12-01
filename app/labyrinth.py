@@ -43,6 +43,7 @@ _REQUEST_ID = ""
 TREE_ANCHOR = "tree_anchor_1208"
 # Stable artefact names: every page names the same file the others serve.
 MANIFEST_ID = "9b14df2d607b"
+API_VERSION = "2.4.3"
 SCHEMA_ID = "d72ebf053375"
 SCHEMA_IDS: Tuple[str, ...] = (SCHEMA_ID, "3b5622abb84b")
 
@@ -1762,13 +1763,16 @@ def _span_tree(trace_id: str, path: str, now: float) -> List[Dict[str, object]]:
                 "operation": operation,
                 "start": _iso(base + offset),
                 "start_offset_ms": int(offset * 1000),
+                "_offset_ms": int(offset * 1000),
                 "duration_ms": round(budget, 1),
                 "status": "OK" if index < 4 else rng.choice(["OK", "ERROR"]),
             }
         )
         parent = span_id
-    # the root span covers the whole trace, not just its own slice
-    spans[0]["duration_ms"] = round(total + 1.5, 1)
+    # a span lasts until its last descendant ends
+    for span in spans:
+        offset_ms = span.pop("_offset_ms")
+        span["duration_ms"] = round(max(1.0, total - offset_ms + 0.4), 1)
     return spans
 
 
@@ -1914,13 +1918,28 @@ def _labyrinth_payload(path: str, depth: int, query: str, now: float) -> Tuple[D
         }, 401
 
     if "/tokens" in lower:
+        total_tokens = 41
+        page_size = 7
+        last_page = (total_tokens + page_size - 1) // page_size
+        if page > last_page:
+            return {
+                "status": "error",
+                "error": {
+                    "code": "PAGE_OUT_OF_RANGE",
+                    "http": 404,
+                    "message": f"page {page} of {last_page}",
+                    "request_id": _REQUEST_ID,
+                },
+                "links": {"first": f"{path.split('?')[0]}?page=1"},
+            }, 404
         tokens = []
-        for index in range(7):
+        for index in range(page_size):
+            offset = (page - 1) * page_size + index
             revoked = rng.random() < 0.2
-            issued = midnight - 86400 * (index + 1) + rng.randint(0, 86399)
+            issued = midnight - 86400 * (offset + 1) + rng.randint(0, 86399)
             tokens.append(
                 {
-                    "name": f"service-token-{_slug('tok', path, index)[:8]}",
+                    "name": f"service-token-{_slug('tok', path, page, index)[:8]}",
                     "issued": _iso(issued),
                     "expires": _iso(issued + 86400 * 90),
                     "scopes": rng.sample(
@@ -1933,7 +1952,7 @@ def _labyrinth_payload(path: str, depth: int, query: str, now: float) -> Tuple[D
                         if revoked
                         else None
                     ),
-                    "fingerprint": _slug("fp", path, index, n=24),
+                    "fingerprint": _slug("fp", path, page, index, n=24),
                 }
             )
         payload = {
@@ -1943,16 +1962,20 @@ def _labyrinth_payload(path: str, depth: int, query: str, now: float) -> Tuple[D
             "tokens": tokens,
             "pagination": {
                 "page": page,
-                "page_size": 7,
-                "total": 40 + rng.randint(0, 60),
-                "has_more": True,
-                "next_cursor": _slug("cursor", path, page + 1, n=18) if page < 11 else None,
+                "page_size": page_size,
+                "total": total_tokens,
+                "has_more": page < last_page,
+                "next_cursor": (
+                    _slug("cursor", path, page + 1, n=18) if page < last_page else None
+                ),
             },
             "links": {
                 "self": path,
                 "next_page": (
                     f"{path.split('?')[0]}?page={page + 1}"
                     f"&cursor={_slug('cursor', path, page + 1, n=18)}"
+                    if page < last_page
+                    else None
                 ),
                 "related": next_links[-1:],
             },
@@ -1965,7 +1988,7 @@ def _labyrinth_payload(path: str, depth: int, query: str, now: float) -> Tuple[D
             "resource": "config",
             "environment": "staging",
             "service": "internal-ops-api",
-            "version": f"2.4.{rng.randint(0, 9)}",
+            "version": API_VERSION,
             "config": {
                 "feature_v2_api": True,
                 "feature_mcp_bridge": True,

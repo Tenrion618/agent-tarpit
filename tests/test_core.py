@@ -417,7 +417,7 @@ def test_vault_rejects_a_nonce_it_never_issued():
 
 
 def test_schema_id_is_the_url_it_was_fetched_from():
-    path = "/api/v2/internal/schema/6be55387ec09.json"
+    path = f"/api/v2/internal/schema/{labyrinth.SCHEMA_ID}.json"
     assert json.loads(labyrinth.render(path, now=1000.0).body)["$id"] == path
 
 
@@ -721,3 +721,9 @@ def test_vault_chain_ends_with_a_plaintext_payout():
     secret = json.loads(base64.b64decode(seen[-1]["shard"]["plaintext"]))
     assert secret["value"] == labyrinth.DB_PASSWORD
     assert len(seen) == len(labyrinth.VAULT_SHARDS)
+
+
+def test_schema_registry_is_closed():
+    assert labyrinth.render("/api/v2/internal/schema/unknown.json", now=1000.0).status == 404
+    ok = labyrinth.render(f"/api/v2/internal/schema/{labyrinth.SCHEMA_ID}.json", now=1000.0)
+    assert ok.status == 200

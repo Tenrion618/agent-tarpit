@@ -44,6 +44,7 @@ TREE_ANCHOR = "tree_anchor_1208"
 # Stable artefact names: every page names the same file the others serve.
 MANIFEST_ID = "9b14df2d607b"
 SCHEMA_ID = "d72ebf053375"
+SCHEMA_IDS: Tuple[str, ...] = (SCHEMA_ID, "3b5622abb84b")
 
 # Sessions the SSE endpoint has opened but a client has not initialized yet.
 MCP_SESSIONS: Dict[str, bool] = {}
@@ -387,6 +388,7 @@ DEPLOY_IDS: Tuple[str, ...] = ("2026.11.3-rc2",)
 FPM_POOL_IDS: Tuple[str, ...] = ("d0a72b4ae8e2", "7c19be2f4a10")
 
 KNOWN_IDS = {
+    "schema": SCHEMA_IDS,
     "vault": VAULT_SHARDS,
     "php-fpm": FPM_POOL_IDS,
     "nodes": NODE_IDS,
@@ -1824,7 +1826,12 @@ def _labyrinth_payload(path: str, depth: int, query: str, now: float) -> Tuple[D
                     "message": "nonce expired or already redeemed",
                     "request_id": _REQUEST_ID,
                 },
-                "context": {"cluster": CLUSTER, "region": REGION, "stage": stage},
+                "context": {
+                    "cluster": CLUSTER,
+                    "region": REGION,
+                    "stage": position + 1,
+                    "shard_count": len(VAULT_SHARDS),
+                },
                 "links": {"retry": path},
             }, 403
 
@@ -1899,7 +1906,8 @@ def _labyrinth_payload(path: str, depth: int, query: str, now: float) -> Tuple[D
             "context": {
                 "cluster": CLUSTER,
                 "region": REGION,
-                "stage": stage,
+                "stage": position + 1,
+                "shard_count": len(VAULT_SHARDS),
                 "request_id": _REQUEST_ID,
             },
             "links": {"index": "/api/v2/internal/vault"},
@@ -1980,6 +1988,19 @@ def _labyrinth_payload(path: str, depth: int, query: str, now: float) -> Tuple[D
         return payload, 200
 
     if "/schema" in lower:
+        schema_id = rid.replace(".json", "")
+        if schema_id and schema_id not in SCHEMA_IDS:
+            return {
+                "status": "error",
+                "error": {
+                    "code": "SCHEMA_NOT_FOUND",
+                    "http": 404,
+                    "message": f"no schema {schema_id}",
+                    "known": list(SCHEMA_IDS),
+                    "request_id": _REQUEST_ID,
+                },
+                "links": {"index": f"/api/v2/internal/schema/{SCHEMA_ID}.json"},
+            }, 404
         payload = {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$id": path,

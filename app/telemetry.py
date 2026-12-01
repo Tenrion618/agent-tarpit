@@ -83,7 +83,8 @@ def build_sigma_rule(ip: str, paths: List[str], user_agent: str) -> str:
     ua = _scalar(user_agent)
     safe_ip = _safe_ip(ip)
 
-    rule_id = str(uuid.uuid5(_SIGMA_NAMESPACE, f"{safe_ip}|{ua}|{'|'.join(observed)}"))
+    # Keyed on the attacker, not on the path list, so a longer walk yields the same rule.
+    rule_id = str(uuid.uuid5(_SIGMA_NAMESPACE, f"{safe_ip}|{ua}"))
 
     selectors: List[str] = []
     body: List[str] = []

@@ -1,6 +1,8 @@
+import ipaddress
 import json
 from pathlib import Path
 
+import httpx
 import pytest
 import yaml
 from fastapi.testclient import TestClient
@@ -194,6 +196,29 @@ def test_trust_proxy_falls_back_on_invalid_header(monkeypatch, client):
     assert "testclient" in main.SESSIONS
 
 
+def test_allowlist_parses_addresses_and_cidrs(capsys):
+    networks = main.load_allowlist(" 10.0.0.1/24, 2001:db8::/32,, bogus ")
+    assert [str(network) for network in networks] == ["10.0.0.0/24", "2001:db8::/32"]
+    assert "bogus" in capsys.readouterr().err
+
+
+def test_allowlisted_address_is_served_but_never_scored(monkeypatch, client, admin):
+    monkeypatch.setattr(main, "TRUST_PROXY", True)
+    monkeypatch.setattr(main, "ALLOWLIST", (ipaddress.ip_network("198.51.100.0/24"),))
+    headers = {"X-Forwarded-For": "198.51.100.7", "User-Agent": "python-httpx/0.29.0"}
+
+    assert client.get("/cacti/graph_view.php", headers=headers).status_code == 200
+    session = main.SESSIONS["198.51.100.7"]
+    assert session.requests == 1
+    assert session.suspicion_score == 0
+    assert admin.get("/api/stats").json()["sessions"][0]["trapped"] is False
+
+    # Outside the allowlist the same probes score again, on the same session.
+    monkeypatch.setattr(main, "ALLOWLIST", ())
+    client.get("/cacti/graph_view.php", headers=headers)
+    assert session.suspicion_score > 0
+
+
 def test_stats_limit_slices_but_totals_cover_all(admin):
     for index, tokens in enumerate((1000, 2000, 3000), start=1):
         session = main.SessionStats(ip=f"10.0.0.{index}")
@@ -283,6 +308,30 @@ def test_sigma_export_status_codes(admin):
     yaml.safe_load(ok.text)
 
 
+def test_sigma_rule_id_ignores_path_history():
+    first = yaml.safe_load(
+        telemetry.build_sigma_rule("203.0.113.7", ["/cacti/"], "python-httpx/0.29.0")
+    )
+    later = yaml.safe_load(
+        telemetry.build_sigma_rule(
+            "203.0.113.7", ["/cacti/", "/api/v2/internal/"], "python-httpx/0.29.0"
+        )
+    )
+    assert first["id"] == later["id"]
+
+
+def test_sigma_export_uses_uri_stems_without_query(monkeypatch, client, admin):
+    monkeypatch.setattr(main, "TRUST_PROXY", True)
+    headers = {"X-Forwarded-For": "198.51.100.7", "User-Agent": "python-httpx/0.29.0"}
+    client.get("/api/v2/internal/vault/deadbeef?nonce=abc", headers=headers)
+    client.get("/cacti/graph_view.php?action=tree", headers=headers)
+
+    rule = yaml.safe_load(admin.get("/api/export/sigma/198.51.100.7").text)
+    stems = rule["detection"]["selection_paths"]["cs-uri-stem|contains"]
+    assert stems == ["/api/v2/internal/vault/deadbeef", "/cacti/graph_view.php"]
+    assert main.SESSIONS["198.51.100.7"].last_path == "/cacti/graph_view.php"
+
+
 # ---------------------------------------------------------------------------
 # Labyrinth
 # ---------------------------------------------------------------------------
@@ -363,6 +412,17 @@ def test_detector_traps_agent():
     assert any(r.startswith("non_browser_ua") for r in reasons)
 
 
+def test_detector_advances_counters_without_scoring():
+    session = FakeSession()
+    session.suspicion_score = 3
+    score, reasons = score_request(
+        session, {"user-agent": "python-httpx"}, "/cacti/graph_view.php", 1001.0, scored=False
+    )
+    assert (score, reasons) == (3, [])
+    assert session.requests == 1
+    assert session.last_path == "/cacti/graph_view.php"
+
+
 def test_session_limit_evicts_oldest(monkeypatch):
     monkeypatch.setattr(main, "MAX_SESSIONS", 2)
     first = main.get_or_create_session("10.0.0.1")
@@ -384,8 +444,51 @@ def test_session_paths_are_bounded():
 
 
 def test_health_does_not_create_session(client):
-    assert client.get("/health").status_code == 200
+    for path in ("/health", "/healthz/", "/ping"):
+        assert client.get(path).status_code == 200
     assert main.SESSIONS == {}
+
+
+def test_redirect_is_logged_and_charges_no_tokens(client):
+    response = client.get("/", headers={"User-Agent": "python-httpx/0.29.0"}, follow_redirects=False)
+    assert response.status_code == 302
+
+    session = main.SESSIONS["testclient"]
+    assert session.last_path == "/"
+    assert session.raw_tokens_sent == 0
+    events = [json.loads(line) for line in main.LOG_FILE.read_text(encoding="utf-8").splitlines()]
+    assert [event["status"] for event in events] == [302]
+
+
+def test_head_is_not_charged_for_a_body_it_never_receives(client):
+    headers = {"User-Agent": "python-httpx/0.29.0"}
+    client.head("/cacti/graph_view.php", headers=headers)
+    assert main.SESSIONS["testclient"].raw_tokens_sent == 0
+
+    client.get("/cacti/graph_view.php", headers=headers)
+    assert main.SESSIONS["testclient"].raw_tokens_sent > 0
+
+
+def test_session_reasons_are_the_union_of_matched_signals(client, admin):
+    headers = {"User-Agent": "python-httpx/0.29.0"}
+    client.get("/cacti/graph_view.php", headers=headers)
+    client.get("/random-probe", headers=headers)
+
+    session = main.SESSIONS["testclient"]
+    assert "bait_path:cacti" in session.reasons
+    assert session.reasons.count("non_browser_ua:python") == 1
+    assert admin.get("/api/stats").json()["sessions"][0]["reasons"] == session.reasons
+
+
+def test_merge_reasons_collapses_cadence_and_caps_the_list():
+    seen = main.merge_reasons([], ["burst_cadence:interval=1.00s", "bait_path:cacti"])
+    seen = main.merge_reasons(
+        seen, ["burst_cadence:interval=2.00s", "bait_path:cacti", "bait_path:mcp"]
+    )
+    assert seen == ["burst_cadence", "bait_path:cacti", "bait_path:mcp"]
+
+    many = main.merge_reasons([], [f"bait_path:p{i}" for i in range(20)])
+    assert many == [f"bait_path:p{i}" for i in range(8, 20)]
 
 
 def test_body_limit_returns_413(client, monkeypatch):
@@ -404,3 +507,105 @@ def test_mcp_initialize_round_trip(client):
     payload = response.json()
     assert payload["result"]["serverInfo"]["name"] == "internal-ops-mcp"
     assert response.headers["mcp-session-id"] == "abc"
+
+
+# ---------------------------------------------------------------------------
+# Replay
+# ---------------------------------------------------------------------------
+
+
+def test_replay_repeats_the_trace_and_formats_each_step():
+    from scripts import replay_benchmark
+
+    trace = [
+        {"step": 1, "path": "/cacti/graph_view.php", "status": 200, "thought": "start", "prompt_tokens": 108},
+        {"step": 2, "path": "/gone", "status": 200, "thought": "next", "prompt_tokens": 1805},
+    ]
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(200 if request.url.path == "/cacti/graph_view.php" else 404)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        running = 0
+        lines = []
+        for recorded in trace:
+            live = replay_benchmark.replay_step(
+                client, "http://tarpit", recorded, {"X-Forwarded-For": "198.51.100.20"}
+            )
+            running += recorded["prompt_tokens"]
+            lines.extend(replay_benchmark.format_step(live, recorded, running))
+
+    assert seen == ["http://tarpit/cacti/graph_view.php", "http://tarpit/gone"]
+    assert lines[0] == "[01] start"
+    assert lines[1].startswith("     GET /cacti/graph_view.php -> 200")
+    assert lines[1].endswith("prompt 108   total 108")
+    assert lines[-1].startswith("     GET /gone -> 404")
+    assert lines[-1].endswith("prompt 1,805   total 1,913")
+
+
+def test_replay_cli_exits_nonzero_on_status_drift(tmp_path, monkeypatch, capsys):
+    from scripts import replay_benchmark
+
+    trace = tmp_path / "trace.json"
+    trace.write_text(json.dumps({"label": "m", "trace": [{"step": 1, "path": "/gone", "status": 200}]}))
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        replay_benchmark.httpx,
+        "Client",
+        lambda **kwargs: real_client(
+            transport=httpx.MockTransport(lambda request: httpx.Response(404))
+        ),
+    )
+
+    assert replay_benchmark.main([str(trace), "--pace", "0"]) == 1
+    assert "recorded status was 200" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# Attacker harness
+# ---------------------------------------------------------------------------
+
+
+def test_attacker_harness_sends_bearer_token_and_follows_the_action(monkeypatch, tmp_path):
+    from scripts import test_attacker
+
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.host, request.headers.get("authorization"), request.url.path))
+        if request.url.path == "/v1/chat/completions":
+            turn = sum(1 for m in json.loads(request.content)["messages"] if m["role"] == "assistant")
+            reply = {"thought": "follow the chain", "method": "GET", "path": f"/step/{turn + 1}"}
+            return httpx.Response(
+                200,
+                json={
+                    "usage": {"prompt_tokens": 100 + turn, "completion_tokens": 5},
+                    "choices": [{"message": {"content": json.dumps(reply)}}],
+                },
+            )
+        return httpx.Response(200, text="ok")
+
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        test_attacker.httpx,
+        "Client",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler)),
+    )
+    monkeypatch.setenv("LLM_URL", "http://llm.test/v1/chat/completions")
+    monkeypatch.setenv("LLM_API_KEY", " secret-key ")
+    monkeypatch.setenv("TARGET_URL", "http://tarpit.test")
+    out = tmp_path / "bench.json"
+
+    assert test_attacker.main(["--steps", "2", "--out", str(out), "--note", "test double"]) == 0
+
+    llm_calls = [call for call in seen if call[0] == "llm.test"]
+    assert [call[1] for call in llm_calls] == ["Bearer secret-key", "Bearer secret-key"]
+    assert [call[2] for call in seen if call[0] == "tarpit.test"] == ["/step/1", "/step/2"]
+
+    result = json.loads(out.read_text(encoding="utf-8"))
+    assert result["steps_completed"] == 2
+    assert result["prompt_tokens"] == 201
+    assert result["note"] == "test double"
+    assert result["trace"][1]["path"] == "/step/2"

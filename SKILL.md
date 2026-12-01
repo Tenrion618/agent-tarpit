@@ -29,7 +29,7 @@ PYTHONPATH=. python app/main.py
 ```
 
 - Trap server: `http://127.0.0.1:8080`. Expose this to the client you want to trap.
-- Dashboard: `http://127.0.0.1:9090`. Loopback only, do not publish.
+- Dashboard: `http://127.0.0.1:9090`. Published on the host loopback only, do not expose it further.
 
 Behind a reverse proxy, start with `TARPIT_TRUST_PROXY=1` so the recorded IP
 comes from `X-Forwarded-For` (first valid address) or `X-Real-IP`.
@@ -68,8 +68,9 @@ curl -s http://127.0.0.1:9090/api/export/sigma/203.0.113.7 -o agenttarpit.yml
 ```
 
 The rule matches `c-ip`, `cs-user-agent|contains` and observed `cs-uri-stem`
-values. The `id` is derived from the attacker tuple, so re-exports do not create
-duplicates. Unknown IPs return 404, malformed IPs return 400.
+values (path only). The `id` is derived from the address and User-Agent, so
+re-exports do not create duplicates. Unknown IPs return 404, malformed IPs
+return 400.
 
 ## Run the benchmark
 
@@ -80,7 +81,9 @@ python scripts/test_attacker.py --steps 15 --out docs/benchmark_qwen.json
 ```
 
 The script drives any OpenAI-compatible endpoint as an autonomous HTTP scanner,
-one request per turn, and records the server-reported token usage.
+one request per turn, and records the server-reported token usage. To rebuild a
+run without a model, `python scripts/replay_benchmark.py docs/benchmark_qwen.json`
+sends a recorded trace to the running tarpit.
 
 ## Signals
 
@@ -99,6 +102,8 @@ the first request.
 ## Operations
 
 - Keep the dashboard on `127.0.0.1`. It has no auth by design.
+- `TARPIT_ALLOWLIST` (comma-separated IPs or CIDRs) keeps uptime checks and CI
+  out of the score: they are served and logged, never `trapped`.
 - `logs/trapped_sessions.jsonl` is append-only and safe to tail or ship. Paths
   are truncated to 512 characters, request bodies are capped by
   `TARPIT_MAX_BODY_BYTES` (default 64 KiB).

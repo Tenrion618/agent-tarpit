@@ -1,4 +1,5 @@
 .git
+.github
 .venv
 venv
 logs
@@ -8,9 +9,11 @@ __pycache__
 *.pyc
 *.log
 *.mp4
-docs/demo.gif
-scripts/demo_frames
+*.gif
+docs
+scripts
 .env
 tests
 pytest.ini
 requirements-dev.txt
+ruff.toml

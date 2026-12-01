@@ -4,7 +4,7 @@ Honeypot and tarpit for autonomous AI pentest agents. Every decoy is derived
 from `SHA-256(path)`, so following links never reaches a leaf page and the
 attacker keeps paying for context. The tarpit itself calls no model.
 
-![Demo](docs/demoo.gif)
+![Demo](docs/demo.gif)
 
 ## Benchmark
 
@@ -33,7 +33,16 @@ python scripts/test_attacker.py --steps 15 --out docs/benchmark_qwen.json
 ```
 
 Per-step trace for run 4: `docs/benchmark_qwen.json`. The harness needs `httpx`
-from `requirements-dev.txt`.
+from `requirements-dev.txt`. A hosted endpoint takes `LLM_API_KEY` as a bearer
+token, and `--note` stores the serving stack or GPU next to the numbers.
+
+Without a model, a recorded trace can be sent to a running tarpit again: to
+rebuild the dashboard state of a run, or to check that the decoys still answer
+as recorded after a change.
+
+```bash
+python scripts/replay_benchmark.py docs/benchmark_qwen.json
+```
 
 ## Quick start
 
@@ -86,6 +95,7 @@ Configuration:
 | `TARPIT_MAX_SESSIONS` | 5000 | session cap, least-recently-seen evicted |
 | `TARPIT_MAX_BODY_BYTES` | 65536 | request body cap, larger bodies get 413 |
 | `TARPIT_TRUST_PROXY` | 0 | take the client IP from `X-Forwarded-For` (first valid) or `X-Real-IP` |
+| `TARPIT_ALLOWLIST` | (empty) | comma-separated IPs or CIDRs that are served and logged but never scored, e.g. `192.0.2.10,10.0.0.0/8` |
 
 ## How it works
 
@@ -100,7 +110,7 @@ Detection is a per-session score built from five heuristics:
 | +4 | recursion into `/api/v2/internal/` or `/cacti/api/v1/` |
 
 A session is marked `TRAPPED` at score 7. Browser-like clients hitting non-bait
-paths stay below it.
+paths stay below it, and addresses in `TARPIT_ALLOWLIST` are never scored at all.
 
 Decoys cover Cacti 1.2.31, PHP-FPM 8.3.6, an exposed MCP gateway and a
 half-migrated `/api/v2`. Each response advertises new endpoints hashed from the
@@ -110,6 +120,18 @@ behave normally.
 Responses are streamed in chunks with adaptive delay, capped at 4.5 s, to
 stretch wall-clock time without tripping client timeouts.
 
+```mermaid
+flowchart LR
+    agent[Scanner] -->|HTTP :8080| trap[trap app]
+    trap --> det[detector: score per session]
+    trap --> lab[labyrinth: decoy from SHA-256 of the path]
+    lab -->|streamed, delayed| agent
+    trap --> tel[telemetry: JSONL events]
+    dash[dashboard :9090, loopback] -->|session table| trap
+    tel --> sigma[Sigma export]
+    sigma --> dash
+```
+
 ## Sigma export
 
 ```bash
@@ -117,8 +139,9 @@ curl -s http://127.0.0.1:9090/api/export/sigma/203.0.113.7 -o agenttarpit.yml
 ```
 
 The rule keys off `c-ip`, `cs-user-agent|contains` and observed `cs-uri-stem`
-values. Its `id` is derived from the attacker tuple, so repeated exports do not
-create duplicates. Field mapping to nginx or Apache combined logs is included as
+values, the path without its query string. Its `id` is derived from the address
+and User-Agent, so repeated exports do not create duplicates while the session
+keeps walking. Field mapping to nginx or Apache combined logs is included as
 comments. Unknown IPs return 404, malformed IPs return 400.
 
 ## Agent integration
@@ -135,7 +158,8 @@ pytest -q
 ```
 
 The suite covers the Sigma YAML escaping, the nonce challenge, decoy
-determinism, detector scoring and the session and body-size limits.
+determinism, detector scoring, the allowlist, the session and body-size limits,
+and both scripts against a mocked endpoint.
 
 ## Scope and limitations
 
@@ -144,8 +168,9 @@ determinism, detector scoring and the session and body-size limits.
 - `total_usd_burned` is an estimate: served payload sizes priced at
   `TARPIT_PRICE_PER_1M` (default $5 per 1M input tokens). The benchmark table
   uses real provider tokens instead.
-- The dashboard has no authentication and binds to loopback. Do not publish
-  port 9090.
+- The dashboard has no authentication. Outside Docker it binds to loopback;
+  under Compose it listens on every interface inside the container and is
+  published on the host loopback only (`127.0.0.1:9090:9090`). Keep that mapping.
 - AgentTarpit delays and observes. It does not block; pair it with a firewall or
   WAF if enforcement is needed.
 - Decoys are deterministic. An analyst diffing responses across paths will find
@@ -173,8 +198,10 @@ app/
   telemetry.py   JSONL log and Sigma builder
 dashboard/       single-file dashboard (no dependencies)
 scripts/         test_attacker.py benchmark harness
+                 replay_benchmark.py repeats a recorded trace
+ruff.toml        lint rules used by CI
 tests/           pytest suite
-docs/            demoo.gif, benchmark trace
+docs/            demo.gif, benchmark trace
 ```
 
 ## License

@@ -68,8 +68,12 @@ def score_request(
     headers: Dict[str, Any],
     path: str,
     now: float,
+    scored: bool = True,
 ) -> Tuple[int, List[str]]:
-    """Advance session counters, return the new score and the matched signals."""
+    """Advance session counters, return the new score and the matched signals.
+
+    scored=False moves the counters only, so an allowlisted client keeps its score.
+    """
 
     hdrs = _lower_headers(headers)
     user_agent = _CONTROL_CHARS.sub("", hdrs.get("user-agent", ""))[:1024]
@@ -82,6 +86,9 @@ def score_request(
     session.user_agent = user_agent
 
     score = int(getattr(session, "suspicion_score", 0))
+    if not scored:
+        return score, []
+
     reasons: List[str] = []
     lower_path = path.lower()[:2048]
     lower_ua = user_agent.lower()

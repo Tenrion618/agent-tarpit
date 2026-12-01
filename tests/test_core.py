@@ -1,3 +1,4 @@
+import base64
 import ipaddress
 import json
 from pathlib import Path
@@ -52,7 +53,7 @@ def test_dashboard_never_assigns_innerhtml():
     assert "createElement" in DASHBOARD
 
 
-def test_unknown_cacti_path_is_nginx_404_without_reflection():
+def test_unknown_cacti_path_is_404_without_reflection():
     decoy = labyrinth.render("/cacti/<script>alert(1)</script>.php", now=1000.0)
     assert decoy.status == 404
     assert decoy.headers["Server"] == "nginx/1.26.1"
@@ -368,6 +369,57 @@ def test_cacti_query_routes_differ():
     error = labyrinth.render("/cacti/graph_view.php", query="node=1%27", now=1000.0).body
     assert base != tree != error
     assert "SQLSTATE" in error
+
+
+def test_cacti_nav_links_all_have_handlers():
+    for path in ("/cacti/host.php", "/cacti/user_admin.php"):
+        decoy = labyrinth.render(path, now=1000.0)
+        assert decoy.status == 200, path
+        assert decoy.headers["X-Powered-By"] == "PHP/8.3.6"
+        assert "404 Not Found" not in decoy.body
+
+    logout = labyrinth.render("/cacti/logout.php", now=1000.0)
+    assert logout.status == 302
+    assert logout.headers["Location"] == "/cacti/index.php"
+    assert "CACTI_SESSID=deleted" in logout.headers["Set-Cookie"]
+
+
+def test_missing_php_script_is_answered_by_fpm_not_nginx():
+    missing = labyrinth.render("/cacti/not_a_page.php", now=1000.0)
+    assert missing.status == 404
+    assert missing.body == "File not found\n"
+    assert missing.headers["X-Powered-By"] == "PHP/8.3.6"
+
+    static = labyrinth.render("/cacti/not_a_page.txt", now=1000.0)
+    assert static.status == 404
+    assert "X-Powered-By" not in static.headers
+
+
+def test_vault_shard_advertises_its_decoded_size():
+    opened = labyrinth.render("/api/v2/internal/vault/deadbeef", query="nonce=1", now=1000.0)
+    shard = json.loads(opened.body)["shard"]
+    assert shard["size_bytes"] == len(base64.b64decode(shard["payload"]))
+
+
+def test_schema_id_is_the_url_it_was_fetched_from():
+    path = "/api/v2/internal/schema/6be55387ec09.json"
+    assert json.loads(labyrinth.render(path, now=1000.0).body)["$id"] == path
+
+
+def test_tokens_look_stored_not_minted_per_request():
+    noon = 1796083200 + 6 * 3600  # 2026-12-01T06:00Z
+    path = "/api/v2/internal/tokens/e639ce832d7d_1"
+    first = labyrinth.render(path, now=noon).body
+    assert first == labyrinth.render(path, now=noon + 3600).body
+
+    tokens = [
+        token
+        for i in range(20)
+        for token in json.loads(labyrinth.render(f"/api/v2/internal/tokens/{i:012x}_1", now=noon).body)["tokens"]
+    ]
+    assert any(token["revoked"] for token in tokens)
+    assert not all(token["revoked"] for token in tokens)
+    assert all((token["revoked_at"] is not None) == token["revoked"] for token in tokens)
 
 
 # ---------------------------------------------------------------------------

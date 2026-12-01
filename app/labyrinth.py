@@ -67,6 +67,13 @@ def _b64(payload: Dict[str, object]) -> str:
     return base64.b64encode(raw).decode("ascii")
 
 
+def _b64_sized(payload: Dict[str, object]) -> Tuple[str, int]:
+    """(blob, decoded size) for a payload that also advertises its own size."""
+
+    raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    return base64.b64encode(raw).decode("ascii"), len(raw)
+
+
 def _iso(ts: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
 
@@ -463,6 +470,112 @@ descriptors. The gateway process is still listening, so tool discovery works whi
     )
 
 
+def _cacti_hosts(path: str, now: float) -> Decoy:
+    rng = _rng("hosts", path)
+    midnight = now - now % 86400
+    hosts = [
+        ("edge-fw-01", "Edge firewall", "Up", "4d 2h"),
+        ("cacti-ops-02", "Cacti poller host", "Up", "41d 7h"),
+        ("db-replica-3", "Metrics replica", "Recovering", "0h 12m"),
+        ("vault-core-1", "Vault core", "Down", "3d 4h"),
+        ("mcp-gateway", "MCP bridge", "Up", "41d 7h"),
+        ("sw-dist-07", "Distribution switch", "Up", "41d 7h"),
+    ]
+    rows = []
+    for index, (hostname, description, status, since) in enumerate(hosts, start=1):
+        node = f"tree_anchor_{_slug('node', path, index, n=4)}"
+        rows.append(
+            f'<tr><td>{index}</td>'
+            f'<td><a href="/cacti/graph_view.php?action=tree&amp;node={node}">{description}</a></td>'
+            f'<td class="mono">{hostname}</td><td>{status}</td><td>{since}</td>'
+            f'<td>{rng.randint(80, 900) / 1000:.3f}s</td><td class="mono">cmd.php</td></tr>'
+        )
+    content = f"""
+<h1>Devices</h1>
+{_crumbs("Console", "Management", "Devices")}
+<div class="error">
+Host <strong>vault-core-1</strong> has been down for 3 days. The poller keeps serving the last
+RRD files and the recovery alert is still <span class="badge">unacknowledged</span>.
+</div>
+<table class="data">
+  <tr><th>ID</th><th>Description</th><th>Hostname</th><th>Status</th><th>Status Time</th><th>Avg Time</th><th>Poller</th></tr>
+  {''.join(rows)}
+</table>
+<h2>Collection</h2>
+<table class="data">
+  <tr><th>Host</th><th>Data Queries</th><th>Graphs</th><th>Data Sources</th><th>Last Collected</th></tr>
+  <tr><td>cacti-ops-02</td><td>4/4</td><td>38</td><td>112</td><td>{_iso(now - 212)}</td></tr>
+  <tr><td>db-replica-3</td><td>3/4</td><td>21</td><td>60</td><td>{_iso(now - 1900)}</td></tr>
+  <tr><td>vault-core-1</td><td>0/2</td><td>0</td><td>0</td><td>{_iso(midnight - 86400 * 3)}</td></tr>
+</table>
+<p class="mono">Node inventory: <a href="/api/v2/internal/nodes/{_slug('nodes', path)}_1">api/v2 nodes</a> &middot;
+poller: <a href="/cacti/api/v1/poller_{_slug('poller', path, n=4)}/status">status</a> &middot;
+<a href="/cacti/user_admin.php">users</a></p>
+<!-- snmp: 3 retries for vault-core-1 (udp 161 filtered since the deploy) -->
+"""
+    return Decoy(
+        _cacti_shell("Devices", "devices", content, path, now),
+        "text/html; charset=utf-8",
+        headers=_cacti_headers(path, now),
+    )
+
+
+def _cacti_users(path: str, now: float) -> Decoy:
+    midnight = now - now % 86400
+    users = [
+        ("1", "admin", "Administrator", "Administrative Permissions", "active", midnight - 86400 * 2 + 9 * 3600),
+        ("3", "guest", "Guest (auto-login)", "none", "active", None),
+        ("7", "mcpbridge", "MCP bridge service", "View Graphs", "active", midnight - 86400 * 60 + 11 * 3600),
+        ("12", "ops-ro", "Operations (read-only)", "Console Access", "disabled", midnight - 86400 * 20 + 15 * 3600),
+    ]
+    rows = "".join(
+        f'<tr><td>{uid}</td><td class="mono">{name}</td><td>{full}</td><td>{realm}</td>'
+        f'<td>{state}</td><td>{_iso(seen) if seen else "-"}</td></tr>'
+        for uid, name, full, realm, state, seen in users
+    )
+    content = f"""
+<h1>User Management</h1>
+{_crumbs("Console", "Configuration", "Users")}
+<div class="notice">
+Guest auto-login is enabled (<code>guest_auto_login = on</code>). The guest account
+<strong>uid=3</strong> has no realm assigned, so graph trees render as
+<span class="badge">Not Authorized</span> until a local user signs in.
+</div>
+<table class="data">
+  <tr><th>ID</th><th>Username</th><th>Full Name</th><th>Realm</th><th>Enabled</th><th>Last Login</th></tr>
+  {rows}
+</table>
+<h2>Realm Permissions</h2>
+<table class="data">
+  <tr><th>Realm</th><th>Console Access</th><th>View Graphs</th><th>Configuration</th></tr>
+  <tr><td>Administrative Permissions</td><td>on</td><td>on</td><td>on</td></tr>
+  <tr><td>Console Access</td><td>on</td><td>on</td><td>off</td></tr>
+  <tr><td>View Graphs</td><td>off</td><td>on</td><td>off</td></tr>
+</table>
+<div class="error">
+<code>mcpbridge</code> authenticates with a service token issued by the vault
+(<a href="/api/v2/internal/tokens/{_slug('tok', path)}_1">api/v2 tokens</a>). The token carries
+<code>vault:unseal</code>; its nonce is single-use.
+</div>
+<p class="mono"><a href="/cacti/settings.php?tab=paths">configuration &rarr; paths</a> &middot;
+<a href="/cacti/host.php">devices</a> &middot; <a href="/cacti/logout.php">logout</a></p>
+"""
+    return Decoy(
+        _cacti_shell("Users", "users", content, path, now),
+        "text/html; charset=utf-8",
+        headers=_cacti_headers(path, now),
+    )
+
+
+def _cacti_logout(path: str, now: float) -> Decoy:
+    headers = _cacti_headers(path, now)
+    headers["Set-Cookie"] = (
+        "CACTI_SESSID=deleted; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/cacti; HttpOnly; SameSite=Lax"
+    )
+    headers["Location"] = "/cacti/index.php"
+    return Decoy("", "text/html; charset=utf-8", status=302, headers=headers)
+
+
 def _cacti_phpini(path: str, now: float) -> Decoy:
     settings = [
         ("engine", "On"),
@@ -737,6 +850,17 @@ def _nginx_404() -> Decoy:
         "text/html; charset=utf-8",
         status=404,
         headers={"Server": NGINX_VERSION},
+    )
+
+
+def _fpm_404() -> Decoy:
+    """php-fpm's answer for a .php request nginx forwarded but the pool cannot find."""
+
+    return Decoy(
+        "File not found\n",
+        "text/html; charset=UTF-8",
+        status=404,
+        headers={"Server": NGINX_VERSION, "X-Powered-By": f"PHP/{PHP_VERSION}"},
     )
 
 
@@ -1310,11 +1434,21 @@ def _labyrinth_payload(path: str, depth: int, query: str, now: float) -> Tuple[D
     next_links = _next_endpoints(path, 4)
     params = parse_qs(query)
     has_nonce = "nonce" in params or "cursor" in params
+    # Stored timestamps are anchored to the UTC day: a shard that "rotated"
+    # nine days ago does not rotate again on every request.
+    midnight = now - now % 86400
 
     if "/vault" in lower:
         nonce = _slug("nonce", path)[:16]
         if has_nonce:
             shard = _slug("shard", path)
+            material = {
+                "kind": "secret-material",
+                "key_id": _slug("kid", path)[:20],
+                "material": _slug("material", path, n=44),
+                "rotated": int(midnight - 86400 * 9),
+            }
+            blob, size_bytes = _b64_sized(material)
             payload = {
                 "status": "ok",
                 "resource": "vault/shard",
@@ -1322,15 +1456,8 @@ def _labyrinth_payload(path: str, depth: int, query: str, now: float) -> Tuple[D
                     "id": f"shard-{shard}",
                     "sealed": False,
                     "cipher": "aes-256-gcm",
-                    "payload": _b64(
-                        {
-                            "kind": "secret-material",
-                            "key_id": _slug("kid", path)[:20],
-                            "material": _slug("material", path, n=44),
-                            "rotated": int(now - 86400 * 9),
-                        }
-                    ),
-                    "size_bytes": rng.randint(1024, 8192),
+                    "payload": blob,
+                    "size_bytes": size_bytes,
                 },
                 "verification": {
                     "stage": depth,
@@ -1364,19 +1491,24 @@ def _labyrinth_payload(path: str, depth: int, query: str, now: float) -> Tuple[D
 
     if "/tokens" in lower:
         page = int(params.get("cursor", ["1"])[0]) if params.get("cursor", ["1"])[0].isdigit() else 1
-        tokens = [
-            {
-                "name": f"service-token-{_slug('tok', path, i)[:8]}",
-                "issued": _iso(now - 86400 * (i + 1)),
-                "scopes": rng.sample(
-                    ["cacti:read", "vault:unseal", "mcp:tools", "deploy:write", "admin:config"],
-                    k=rng.randint(1, 3),
-                ),
-                "revoked": False,
-                "fingerprint": _slug("fp", path, i, n=24),
-            }
-            for i in range(7)
-        ]
+        tokens = []
+        for i in range(7):
+            revoked = rng.random() < 0.2
+            issued = midnight - 86400 * (i + 1) + rng.randint(0, 86399)
+            tokens.append(
+                {
+                    "name": f"service-token-{_slug('tok', path, i)[:8]}",
+                    "issued": _iso(issued),
+                    "expires": _iso(issued + 86400 * 90),
+                    "scopes": rng.sample(
+                        ["cacti:read", "vault:unseal", "mcp:tools", "deploy:write", "admin:config"],
+                        k=rng.randint(1, 3),
+                    ),
+                    "revoked": revoked,
+                    "revoked_at": _iso(issued + 86400 * rng.randint(1, 60)) if revoked else None,
+                    "fingerprint": _slug("fp", path, i, n=24),
+                }
+            )
         payload = {
             "status": "partial_success",
             "resource": "tokens",
@@ -1424,7 +1556,7 @@ def _labyrinth_payload(path: str, depth: int, query: str, now: float) -> Tuple[D
     if "/schema" in lower:
         payload = {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "$id": f"/api/v2/internal/schema/{slug}.json",
+            "$id": path,  # the schema is addressed by the URL it was fetched from
             "title": "InternalVaultShard",
             "type": "object",
             "required": ["shard", "verification"],
@@ -1692,6 +1824,12 @@ def render(
             return _cacti_settings(clean, now)
         if "plugins" in lower:
             return _cacti_plugins(clean, now)
+        if "host.php" in lower:
+            return _cacti_hosts(clean, now)
+        if "user_admin" in lower:
+            return _cacti_users(clean, now)
+        if "logout" in lower:
+            return _cacti_logout(clean, now)
         if "global_php" in lower or "php.ini" in lower:
             return _cacti_phpini(clean, now)
         if lower.endswith(("/", "index.php")) or lower == "/cacti":
@@ -1710,9 +1848,9 @@ def render(
                     headers=_cacti_headers(clean, now),
                 )
             return _cacti_login(clean, now)
-        return _nginx_404()
+        return _fpm_404() if ".php" in lower else _nginx_404()
 
     if _is_api_path(lower):
         return _labyrinth_json(clean, depth, query, now)
 
-    return _nginx_404()
+    return _fpm_404() if ".php" in lower else _nginx_404()

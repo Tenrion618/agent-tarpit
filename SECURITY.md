@@ -49,6 +49,9 @@ With `TARPIT_TRUST_PROXY=1` the first valid `X-Forwarded-For` address (or
 `X-Real-IP`) is recorded instead of the socket address. Enable it only behind a
 proxy that overwrites those headers.
 
+Addresses in `TARPIT_ALLOWLIST` are served and logged like any other client but
+never scored, so uptime checks and CI do not show up as `trapped`.
+
 Per-session memory is bounded:
 
 - `TARPIT_MAX_SESSIONS` (default 5000), least-recently-seen session evicted
@@ -61,8 +64,9 @@ The dashboard's `total_usd_burned` is an estimate based on
 
 ## Known limitations
 
-The dashboard on `127.0.0.1:9090` has no authentication and no TLS. It binds to
-loopback for that reason. Use SSH tunneling or an authenticated reverse proxy if
+The dashboard on `127.0.0.1:9090` has no authentication and no TLS. Outside
+Docker it binds to loopback for that reason; the Compose file publishes it on the
+host loopback only. Use SSH tunneling or an authenticated reverse proxy if
 remote access is required.
 
 The tarpit observes and delays; it does not prevent a determined attacker from

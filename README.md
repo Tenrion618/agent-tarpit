@@ -4,7 +4,7 @@ Honeypot and tarpit for autonomous AI pentest agents. Every decoy is derived
 from `SHA-256(path)`, so following links never reaches a leaf page and the
 attacker keeps paying for context. The tarpit itself calls no model.
 
-![Demo](docs/demoo.gif)
+![Demo](docs/demo.gif)
 
 ## Benchmark
 
@@ -201,7 +201,7 @@ scripts/         test_attacker.py benchmark harness
                  replay_benchmark.py repeats a recorded trace
 ruff.toml        lint rules used by CI
 tests/           pytest suite
-docs/            demoo.gif, benchmark trace
+docs/            demo.gif, benchmark trace
 ```
 
 ## License

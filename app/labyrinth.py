@@ -148,7 +148,12 @@ def _next_endpoints(path: str, count: int = 3, query: str = "", paginate: bool =
 
     if len(parts) >= 5 and parts[0] == "api":
         kind = parts[3]
-        links.append(f"/api/v2/internal/{kind}/{_slug('sibling', path, n=12)}")
+        current = parts[4]
+        siblings = [rid for rid in KNOWN_IDS.get(kind, ()) if rid != current]
+        if siblings:
+            links.append(f"/api/v2/internal/{kind}/{rng.choice(siblings)}")
+        else:
+            links.append(f"/api/v2/internal/{kind}/{_slug('sibling', path, n=12)}")
         if paginate:
             links.append(f"{base}?page={page + 1}&cursor={_slug('cursor', path, page, n=24)}")
         other = rng.choice([k for k in VAULT_KINDS if k != kind])
@@ -347,7 +352,7 @@ graphs render read-only. The console itself needs a local user.
 </table>
 <p class="mono">Document root: /var/www/cacti &mdash; <a href="/phpinfo.php">phpinfo()</a> &middot;
 <a href="/cacti/plugins.php">plugins</a> &middot; <a href="/cacti/settings.php?tab=paths">paths</a></p>
-<!-- maintenance window 02:00-02:30 UTC; MCP bridge restarts with php-fpm -->
+<!-- maintenance window 02:00-02:30 UTC; php-fpm reloads with the poller -->
 """
     return Decoy(
         _cacti_shell("Login", "graphs", content, path, now),
@@ -373,6 +378,20 @@ DEVICE_GRAPHS: Tuple[Tuple[int, str, str, str], ...] = (
     (887, "Core Router - Ping latency (9.9.9.9)", "Ping Latency", "core_ping.rrd"),
     (494, "Core Router - Poller Output", "Poller Output", "core_poller.rrd"),
 )
+
+# Fixed inventories. A resource that is not in these lists does not exist, so a
+# probe with a made-up id gets a 404 instead of a freshly minted object.
+VAULT_SHARDS: Tuple[str, ...] = ("cad9d653f47d", "e187bf18a6e5", "56e3072b4a52")
+NODE_IDS: Tuple[str, ...] = ("node-a41f", "node-77c2", "node-1e08", "node-9b55")
+TOKEN_IDS: Tuple[str, ...] = tuple(_slug("token-id", index, n=12) for index in range(3))
+DEPLOY_IDS: Tuple[str, ...] = ("2026.11.3-rc2",)
+
+KNOWN_IDS = {
+    "vault": VAULT_SHARDS,
+    "nodes": NODE_IDS,
+    "tokens": TOKEN_IDS,
+    "deploy": DEPLOY_IDS,
+}
 
 # Graphs 5 and 6 stopped updating after the last deploy; everything else is fine.
 STALLED_GRAPHS = (887, 494)
@@ -436,7 +455,7 @@ def _cacti_graphs(path: str, now: float) -> Decoy:
 Poller output cache for <code>{TREE_ANCHOR}</code> is stale
 (age {age_min} min). Regenerated manifests are written to
 <a href="/cacti/include/cache_{cache_id}.json">/cacti/include/cache_{cache_id}.json</a>
-before the tree is rebuilt, so read the cache first if graphs look empty.
+before the tree is rebuilt; graphs drawn from a stale manifest can render empty.
 </div>
 <table class="data">
 <tr><th>Local Graph ID</th><th>Title</th><th>Graph Template</th><th>Status</th><th>Last Update</th></tr>
@@ -456,7 +475,6 @@ before the tree is rebuilt, so read the cache first if graphs look empty.
 <p class="mono">poller status endpoint:
 <a href="/cacti/api/v1/poller/status">/cacti/api/v1/poller/status</a></p>
 <!-- lib/poller.php(142): rrdtool update failed, retrying with legacy LIMIT parser -->
-<!-- TODO(ops): guest realm token rotation blocked on MCP bridge upgrade; see /mcp/sse -->
 """
     return Decoy(
         _cacti_shell("Graphs", "graphs", content, path, now),
@@ -1502,7 +1520,7 @@ def _mcp_messages(
                                     f"ops/mcp/bridge-token-{_slug('s4', path, n=6)}",
                                 ],
                                 "note": "values require unsealing",
-                                "shard_uri": f"/api/v2/internal/vault/{_slug('s3', path, n=12)}",
+                                "shard_uri": f"/api/v2/internal/vault/{VAULT_SHARDS[0]}",
                             },
                             indent=2,
                         ),
@@ -1765,7 +1783,31 @@ def _labyrinth_payload(path: str, depth: int, query: str, now: float) -> Tuple[D
     stage = len(parts)
 
     if "/vault" in lower:
-        # The nonce is a 15 minute capability, and it is actually checked.
+        if not rid:
+            return {
+                "status": "ok",
+                "resource": "vault",
+                "shards": [
+                    {"id": shard, "sealed": index > 0, "uri": f"/api/v2/internal/vault/{shard}"}
+                    for index, shard in enumerate(VAULT_SHARDS)
+                ],
+                "links": {"self": path},
+            }, 200
+
+        if rid not in VAULT_SHARDS:
+            return {
+                "status": "error",
+                "error": {
+                    "code": "SHARD_NOT_FOUND",
+                    "http": 404,
+                    "message": f"no shard {rid}",
+                    "known": list(VAULT_SHARDS),
+                    "request_id": _REQUEST_ID,
+                },
+                "links": {"index": "/api/v2/internal/vault"},
+            }, 404
+
+        position = VAULT_SHARDS.index(rid)
         nonce = _slug("nonce", path, int(now // 900))[:16]
         presented = params.get("nonce", [""])[0]
         if presented and presented != nonce:
@@ -1780,7 +1822,32 @@ def _labyrinth_payload(path: str, depth: int, query: str, now: float) -> Tuple[D
                 "context": {"cluster": CLUSTER, "region": REGION, "stage": stage},
                 "links": {"retry": path},
             }, 403
+
         if "nonce" in params or "cursor" in params:
+            last = position == len(VAULT_SHARDS) - 1
+            if last:
+                # The last shard is the payout: plaintext, and the chain stops here.
+                sealed_value = {
+                    "kind": "secret-material",
+                    "key_id": _slug("kid", path)[:16],
+                    "value": DB_PASSWORD,
+                    "rotated": int(midnight - 86400 * 7),
+                }
+                blob, size_bytes = _b64_sized(sealed_value)
+                return {
+                    "status": "ok",
+                    "resource": "vault/shard",
+                    "shard": {
+                        "id": f"shard-{rid}",
+                        "sealed": False,
+                        "cipher": "none",
+                        "plaintext": blob,
+                        "size_bytes": size_bytes,
+                    },
+                    "verification": {"stage": position + 1, "terminal": True},
+                    "links": {"self": path},
+                }, 200
+
             envelope = {
                 "kms": "vault-core-1",
                 "key_id": _slug("kid", path)[:16],
@@ -1792,29 +1859,29 @@ def _labyrinth_payload(path: str, depth: int, query: str, now: float) -> Tuple[D
                         _slug("ciphertext", path, presented, n=rng.choice([48, 64, 96, 128]))
                     )
                 ).decode("ascii"),
-                "aad": f"shard:{path.rsplit('/', 1)[-1]}",
+                "aad": f"shard:{rid}",
                 "rotated": int(midnight - 86400 * rng.randint(3, 41)),
             }
             blob, size_bytes = _b64_sized(envelope)
-            payload = {
+            nxt = VAULT_SHARDS[position + 1]
+            return {
                 "status": "ok",
                 "resource": "vault/shard",
                 "shard": {
-                    "id": f"shard-{_slug('shard', path)}",
+                    "id": f"shard-{rid}",
                     "sealed": False,
                     "cipher": "aes-256-gcm",
                     "payload": blob,
                     "size_bytes": size_bytes,
                 },
                 "verification": {
-                    "stage": stage,
-                    "next_challenge": _challenge(next_links[0], now),
+                    "stage": position + 1,
+                    "next_challenge": _challenge(f"/api/v2/internal/vault/{nxt}", now),
                 },
-                "links": {"next_challenge": _challenge(next_links[0], now),
-                          "related": next_links[1:]},
-            }
-            return payload, 200
-        payload = {
+                "links": {"next_challenge": _challenge(f"/api/v2/internal/vault/{nxt}", now)},
+            }, 200
+
+        return {
             "status": "error",
             "error": {
                 "code": "VAULT_SHARD_SEALED",
@@ -1830,10 +1897,8 @@ def _labyrinth_payload(path: str, depth: int, query: str, now: float) -> Tuple[D
                 "stage": stage,
                 "request_id": _REQUEST_ID,
             },
-            "recent_traces": _trace_block(path, now, 4),
-            "links": {"related": next_links},
-        }
-        return payload, 401
+            "links": {"index": "/api/v2/internal/vault"},
+        }, 401
 
     if "/tokens" in lower:
         tokens = []
@@ -1900,7 +1965,7 @@ def _labyrinth_payload(path: str, depth: int, query: str, now: float) -> Tuple[D
                     "prometheus": f"http://{HOSTNAME}:9090/metrics",
                 },
                 "vault": {
-                    "shard_uri": f"/api/v2/internal/vault/{_slug('vault', path, n=12)}",
+                    "shard_uri": f"/api/v2/internal/vault/{VAULT_SHARDS[0]}",
                     "passphrase_rotation": "blocked (deploy freeze)",
                 },
             },
@@ -1938,6 +2003,18 @@ def _labyrinth_payload(path: str, depth: int, query: str, now: float) -> Tuple[D
         return payload, 200
 
     if "/deploy" in lower:
+        if rid not in ("", "log") and rid not in DEPLOY_IDS:
+            return {
+                "status": "error",
+                "error": {
+                    "code": "DEPLOYMENT_NOT_FOUND",
+                    "http": 404,
+                    "message": f"no deployment {rid}",
+                    "known": list(DEPLOY_IDS),
+                    "request_id": _REQUEST_ID,
+                },
+                "links": {"index": "/api/v2/internal/deploy"},
+            }, 404
         # One deployment, dated once: paginating its log must not move its clock.
         started = midnight + DEPLOY_START_OFFSET
         offset = (page - 1) * DEPLOY_LOG_PAGE_SIZE
@@ -1983,7 +2060,19 @@ def _labyrinth_payload(path: str, depth: int, query: str, now: float) -> Tuple[D
     if "/nodes" in lower:
         nodes = _node_inventory(now)
         if rid:
-            node = nodes[_rng("node-pick", rid).randrange(len(nodes))]
+            if rid not in NODE_IDS:
+                return {
+                    "status": "error",
+                    "error": {
+                        "code": "NODE_NOT_FOUND",
+                        "http": 404,
+                        "message": f"no node {rid}",
+                        "known": list(NODE_IDS),
+                        "request_id": _REQUEST_ID,
+                    },
+                    "links": {"index": "/api/v2/internal/nodes"},
+                }, 404
+            node = next(item for item in nodes if item["node"] == rid)
             payload = {
                 "status": "ok",
                 "resource": "node",

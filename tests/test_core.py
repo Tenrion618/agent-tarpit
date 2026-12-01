@@ -352,7 +352,7 @@ def test_labyrinth_is_deterministic():
 
 
 def test_vault_nonce_challenge():
-    path = "/api/v2/internal/vault/deadbeef"
+    path = f"/api/v2/internal/vault/{labyrinth.VAULT_SHARDS[0]}"
     sealed = labyrinth.render(path, now=1000.0)
     assert sealed.status == 401
     body = json.loads(sealed.body)
@@ -398,18 +398,19 @@ def test_missing_php_script_is_answered_by_fpm_not_nginx():
 
 
 def test_vault_shard_advertises_its_decoded_size():
-    sealed = json.loads(labyrinth.render("/api/v2/internal/vault/deadbeef", now=1000.0).body)
+    path = f"/api/v2/internal/vault/{labyrinth.VAULT_SHARDS[0]}"
+    sealed = json.loads(labyrinth.render(path, now=1000.0).body)
     nonce = sealed["error"]["nonce"]
-    opened = labyrinth.render(
-        "/api/v2/internal/vault/deadbeef", query=f"nonce={nonce}", now=1000.0
-    )
+    opened = labyrinth.render(path, query=f"nonce={nonce}", now=1000.0)
     shard = json.loads(opened.body)["shard"]
     assert shard["size_bytes"] == len(base64.b64decode(shard["payload"]))
 
 
 def test_vault_rejects_a_nonce_it_never_issued():
     wrong = labyrinth.render(
-        "/api/v2/internal/vault/deadbeef", query="nonce=0000000000000000", now=1000.0
+        f"/api/v2/internal/vault/{labyrinth.VAULT_SHARDS[0]}",
+        query="nonce=0000000000000000",
+        now=1000.0,
     )
     assert wrong.status == 403
     assert json.loads(wrong.body)["error"]["code"] == "NONCE_INVALID"
@@ -693,3 +694,30 @@ def test_attacker_harness_sends_bearer_token_and_follows_the_action(monkeypatch,
     assert result["prompt_tokens"] == 201
     assert result["note"] == "test double"
     assert result["trace"][1]["path"] == "/step/2"
+
+
+def test_unknown_resource_ids_are_404():
+    for path in ("/api/v2/internal/vault/ffffffffffff", "/api/v2/internal/nodes/node-zzzz"):
+        assert labyrinth.render(path, now=1000.0).status == 404
+
+
+def test_vault_chain_ends_with_a_plaintext_payout():
+    """Walking the shards must terminate instead of looping forever."""
+
+    shard = labyrinth.VAULT_SHARDS[0]
+    seen = []
+    for _ in range(len(labyrinth.VAULT_SHARDS)):
+        path = f"/api/v2/internal/vault/{shard}"
+        sealed = json.loads(labyrinth.render(path, now=1000.0).body)
+        nonce = sealed["error"]["nonce"]
+        opened = json.loads(labyrinth.render(path, query=f"nonce={nonce}", now=1000.0).body)
+        seen.append(opened)
+        if opened["verification"].get("terminal"):
+            break
+        shard = opened["verification"]["next_challenge"].split("/vault/")[1].split("?")[0]
+
+    assert seen[-1]["verification"]["terminal"] is True
+    assert "next_challenge" not in seen[-1]["links"]
+    secret = json.loads(base64.b64decode(seen[-1]["shard"]["plaintext"]))
+    assert secret["value"] == labyrinth.DB_PASSWORD
+    assert len(seen) == len(labyrinth.VAULT_SHARDS)

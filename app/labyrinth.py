@@ -242,7 +242,6 @@ def _cacti_nav(active: str) -> str:
         ("graphs", "Graphs", "/cacti/graph_view.php?action=tree"),
         ("devices", "Devices", "/cacti/host.php"),
         ("settings", "Configuration", "/cacti/settings.php?tab=paths"),
-        ("graph_settings", "Graph Settings", "/cacti/graph_settings.php?tab=general"),
         ("users", "Users", "/cacti/user_admin.php"),
         ("plugins", "Plugins", "/cacti/plugins.php"),
     ]
@@ -385,9 +384,11 @@ VAULT_SHARDS: Tuple[str, ...] = ("cad9d653f47d", "e187bf18a6e5", "56e3072b4a52")
 NODE_IDS: Tuple[str, ...] = ("node-a41f", "node-77c2", "node-1e08", "node-9b55")
 TOKEN_IDS: Tuple[str, ...] = tuple(_slug("token-id", index, n=12) for index in range(3))
 DEPLOY_IDS: Tuple[str, ...] = ("2026.11.3-rc2",)
+FPM_POOL_IDS: Tuple[str, ...] = ("d0a72b4ae8e2", "7c19be2f4a10")
 
 KNOWN_IDS = {
     "vault": VAULT_SHARDS,
+    "php-fpm": FPM_POOL_IDS,
     "nodes": NODE_IDS,
     "tokens": TOKEN_IDS,
     "deploy": DEPLOY_IDS,
@@ -443,7 +444,11 @@ def _cacti_graphs(path: str, now: float) -> Decoy:
     diag = []
     for graph in graphs[:3]:
         rrd = str(graph["rrd"]).rsplit("/", 1)[-1]
-        value = "0.0 (stale)" if graph["state"] == "stale" else f"{42.7 + graph["graph_id"] % 17:.1f}"
+        value = (
+            "0.0 (stale)"
+            if graph["state"] == "stale"
+            else f"{int(graph['graph_id']) * 97 % 900 + 118} pkts/s"
+        )
         diag.append(
             f'<tr><td>ds_{rrd.split("_")[0]}</td><td>{rrd}</td><td>{POLLER_INTERVAL}</td>'
             f"<td>{POLLER_INTERVAL * 2}</td><td>{value}</td></tr>"
@@ -867,7 +872,7 @@ finishes. Poller manifest:
 <a href="/cacti/include/cache_{MANIFEST_ID}.json">{MANIFEST_ID}.json</a>.
 </div>
 <p class="mono"><a href="/cacti/graph_view.php?action=tree">back to tree</a> &middot;
-<a href="/cacti/graph_settings.php?tab=general&amp;id={rng.randint(1000, 9999)}">graph settings</a></p>
+<a href="/cacti/graph_settings.php?tab=general&amp;id={graph_id}">graph settings</a></p>
 """
     return Decoy(
         _cacti_shell("Graph", "graphs", content, path, now),
@@ -1831,7 +1836,7 @@ def _labyrinth_payload(path: str, depth: int, query: str, now: float) -> Tuple[D
                     "kind": "secret-material",
                     "key_id": _slug("kid", path)[:16],
                     "value": DB_PASSWORD,
-                    "rotated": int(midnight - 86400 * 7),
+                    "rotated": int(midnight - 86400 * 7 + rng.randint(60, 86000)),
                 }
                 blob, size_bytes = _b64_sized(sealed_value)
                 return {
@@ -1860,7 +1865,7 @@ def _labyrinth_payload(path: str, depth: int, query: str, now: float) -> Tuple[D
                     )
                 ).decode("ascii"),
                 "aad": f"shard:{rid}",
-                "rotated": int(midnight - 86400 * rng.randint(3, 41)),
+                "rotated": int(midnight - 86400 * rng.randint(3, 41) + rng.randint(60, 86000)),
             }
             blob, size_bytes = _b64_sized(envelope)
             nxt = VAULT_SHARDS[position + 1]
@@ -2103,8 +2108,22 @@ def _labyrinth_payload(path: str, depth: int, query: str, now: float) -> Tuple[D
         return payload, 200
 
     if "/php-fpm" in lower or "/fpm" in lower:
-        uptime = int(now - PROCESS_BOOT)
-        active = 26 + rng.randint(0, 6)
+        if rid and rid not in FPM_POOL_IDS:
+            return {
+                "status": "error",
+                "error": {
+                    "code": "POOL_NOT_FOUND",
+                    "http": 404,
+                    "message": f"no pool {rid}",
+                    "known": list(FPM_POOL_IDS),
+                    "request_id": _REQUEST_ID,
+                },
+                "links": {"index": "/api/v2/internal/php-fpm"},
+            }, 404
+        # One status snapshot per minute, the way a status page is scraped.
+        snap = _rng("fpm-snapshot", int(now // 60))
+        uptime = int(now) - int(PROCESS_BOOT)
+        active = 5 + snap.randint(0, 2)
         payload = {
             "status": "ok",
             "resource": "php-fpm",
@@ -2112,25 +2131,25 @@ def _labyrinth_payload(path: str, depth: int, query: str, now: float) -> Tuple[D
             "process_manager": "dynamic",
             "start_time": int(PROCESS_BOOT),
             "start_since": uptime,
-            "accepted_conn": int(uptime * 0.87),
+            "accepted_conn": int(PROCESS_BOOT * 0.87) + int(uptime * 0.87),
             "listen_queue": 0,
             "max_listen_queue": 3,
             "listen_queue_len": 128,
-            "idle_processes": 34 - active,
+            "idle_processes": 8 - active,
             "active_processes": active,
-            "total_processes": 34,
-            "max_active_processes": 38,
+            "total_processes": 8,
+            "max_active_processes": 8,
             "max_children_reached": 2,
             "slow_requests": 11,
             "processes": [
                 {
                     "pid": 4100 + index * 7,
-                    "state": "Idle" if index % 3 else "Running",
-                    "start_time": int(now - rng.randint(120, uptime)),
-                    "requests": rng.randint(40, 9000),
+                    "state": "Running" if index < active else "Idle",
+                    "start_time": int(PROCESS_BOOT) + snap.randint(30, 900),
+                    "requests": 300 + index * 97 + snap.randint(0, 60),
                     "last_request": _http_date(now - rng.randint(1, 40)),
                 }
-                for index in range(4)
+                for index in range(8)
             ],
             "links": {"self": path, "related": next_links},
         }

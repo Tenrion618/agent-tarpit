@@ -27,6 +27,7 @@ services:
       TARPIT_MAX_SESSIONS: "5000"
       TARPIT_MAX_BODY_BYTES: "65536"
       TARPIT_TRUST_PROXY: "${TARPIT_TRUST_PROXY:-0}"
+      TARPIT_ALLOWLIST: "${TARPIT_ALLOWLIST:-}"
 
     volumes:
       - ./logs:/app/logs

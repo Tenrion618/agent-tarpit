@@ -15,6 +15,7 @@ import os
 import re
 import sys
 import time
+import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Tuple
@@ -65,11 +66,44 @@ _SAFE_FILENAME = re.compile(r"[^0-9A-Za-z.:-]")
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
+MAX_SESSION_REASONS = 12
+
+
+def load_allowlist(raw: str) -> List[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    """Parse TARPIT_ALLOWLIST: comma-separated addresses or CIDR blocks."""
+
+    networks = []
+    for item in raw.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        try:
+            networks.append(ipaddress.ip_network(item, strict=False))
+        except ValueError:
+            print(f"agenttarpit: ignoring allowlist entry {item!r}", file=sys.stderr)
+    return networks
+
+
+# Served and logged like any other client, but never scored: uptime checks, CI, your own browser.
+ALLOWLIST = tuple(load_allowlist(os.getenv("TARPIT_ALLOWLIST", "")))
+
 
 def sanitize_for_console(value: str, limit: int = 512) -> str:
     """Strip control bytes and escape rich markup so request data stays literal."""
 
     return markup_escape(_CONTROL_CHARS.sub("", str(value))[:limit])
+
+
+def merge_reasons(seen: List[str], reasons: List[str]) -> List[str]:
+    """Union of the signals matched so far; the cadence entry drops its per-request interval."""
+
+    merged = list(seen)
+    for reason in reasons:
+        kind = reason.partition(":")[0]
+        entry = kind if kind == "burst_cadence" else reason
+        if entry not in merged:
+            merged.append(entry)
+    return merged[-MAX_SESSION_REASONS:]
 
 
 @dataclass
@@ -125,6 +159,14 @@ def is_valid_ip(value: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+def is_allowlisted(ip: str) -> bool:
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return any(address in network for network in ALLOWLIST)
 
 
 def client_ip(request: Request) -> str:
@@ -207,7 +249,7 @@ async def catch_all(full_path: str, request: Request):
     query = request.url.query or ""
     now = time.time()
 
-    if path.lower() in HEALTH_PATHS:
+    if path.lower().rstrip("/") in HEALTH_PATHS:
         return Response(
             "OK\n",
             media_type="text/plain; charset=utf-8",
@@ -234,29 +276,43 @@ async def catch_all(full_path: str, request: Request):
                 headers={"Server": labyrinth.NGINX_VERSION, "Connection": "close"},
             )
 
-    score, reasons = score_request(session, dict(request.headers), path, now)
-    session.reasons = reasons or session.reasons
+    score, reasons = score_request(
+        session, dict(request.headers), path, now, scored=not is_allowlisted(ip)
+    )
+    session.reasons = merge_reasons(session.reasons, reasons)
     session.trapped = is_trapped(score)
 
-    decoy = labyrinth.render(
-        path,
-        depth=session.requests,
-        method=request.method,
-        body=body,
-        query=query,
-        client_ip=ip,
-        history=session.paths,
-        headers=dict(request.headers),
-        now=now,
-    )
+    try:
+        decoy = labyrinth.render(
+            path,
+            depth=labyrinth.path_depth(path),
+            method=request.method,
+            body=body,
+            query=query,
+            client_ip=ip,
+            history=session.paths,
+            headers=dict(request.headers),
+            now=now,
+            request_id=request.headers.get("x-request-id", ""),
+        )
+    except Exception:  # noqa: BLE001 - a broken page must not reveal a stack trace
+        traceback.print_exc()
+        return Response(
+            "<html><head><title>500 Internal Server Error</title></head>"
+            "<body><center><h1>500 Internal Server Error</h1></center>"
+            f"<hr><center>{labyrinth.NGINX_VERSION}</center></body></html>\n",
+            status_code=500,
+            media_type="text/html; charset=utf-8",
+            headers={"Server": labyrinth.NGINX_VERSION},
+        )
 
-    if decoy.status in (301, 302, 303, 307, 308) and "Location" in decoy.headers:
-        return Response(status_code=decoy.status, headers=decoy.headers)
-
-    tokens = labyrinth.estimate_tokens(decoy.body)
+    # HEAD, 204 and redirects carry no body, so there is nothing to charge for.
+    charged = request.method != "HEAD" and decoy.status != 204 and bool(decoy.body)
+    tokens = labyrinth.estimate_tokens(decoy.body) if charged else 0
     session.raw_tokens_sent += tokens
     session.cumulative_context_tokens += session.raw_tokens_sent
-    session.remember_path(path + (f"?{query}" if query else ""))
+    # Sigma's cs-uri-stem is the path alone; the query is logged separately.
+    session.remember_path(path)
     session.last_path = session.paths[-1]
 
     _log(ip, session, request, decoy.status, path, query, reasons, tokens)
@@ -276,18 +332,34 @@ async def catch_all(full_path: str, request: Request):
 
     headers = dict(decoy.headers)
 
+    if decoy.status in (301, 302, 303, 307, 308) and "Location" in headers:
+        return Response(status_code=decoy.status, headers=headers)
+
+    headers.setdefault("X-Content-Type-Options", "nosniff")
+    headers.setdefault("X-Cluster", labyrinth.CLUSTER)
+    headers.setdefault("Vary", "Accept-Encoding")
+
+    # A cached decoy answers If-None-Match the way nginx+PHP would.
+    etag = headers.get("ETag")
+    if etag and request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
+
     if decoy.status == 204 or request.method == "HEAD":
         return Response(status_code=decoy.status, headers=headers, media_type=decoy.media_type)
 
     if _is_asset(path):
         delay = 0.02
     elif session.trapped:
-        delay = min(4.5, 0.35 + session.requests * 0.25)
+        # Flat, not ramped: a rising delay per request is easy to spot in a trace.
+        delay = 0.18
     else:
-        delay = 0.12
+        delay = 0.08
 
     return StreamingResponse(
-        slow_stream(decoy.body.encode("utf-8"), delay),
+        slow_stream(
+            decoy.body.encode("latin-1" if decoy.media_type.startswith("image/") else "utf-8"),
+            delay,
+        ),
         media_type=decoy.media_type,
         headers=headers,
         status_code=decoy.status,

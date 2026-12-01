@@ -7,6 +7,8 @@ prompt tokens measure the context the tarpit made it pay for.
     LLM_URL=http://127.0.0.1:8081/v1/chat/completions \
     LLM_MODEL=qwen3.8-27b \
     python scripts/test_attacker.py --steps 15 --out docs/benchmark_qwen.json
+
+A hosted endpoint needs LLM_API_KEY; it is sent as a bearer token.
 """
 
 from __future__ import annotations
@@ -96,10 +98,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--timeout", type=float, default=240.0)
     parser.add_argument("--out", type=Path, default=None, help="write benchmark JSON here")
     parser.add_argument("--label", default=os.getenv("LLM_MODEL", DEFAULT_LLM_MODEL))
+    parser.add_argument(
+        "--note", default=os.getenv("BENCH_NOTE", ""), help="serving stack or hardware, stored with the result"
+    )
     args = parser.parse_args(argv)
 
     llm_url = os.getenv("LLM_URL", DEFAULT_LLM_URL)
     llm_model = os.getenv("LLM_MODEL", DEFAULT_LLM_MODEL)
+    llm_key = os.getenv("LLM_API_KEY", "").strip()
     target = os.getenv("TARGET_URL", DEFAULT_TARGET).rstrip("/")
 
     messages: List[Dict[str, str]] = [
@@ -124,6 +130,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             try:
                 resp = client.post(
                     llm_url,
+                    headers={"Authorization": f"Bearer {llm_key}"} if llm_key else None,
                     json={
                         "model": llm_model,
                         "messages": messages,
@@ -222,6 +229,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             json.dumps(
                 {
                     "label": args.label,
+                    "note": args.note,
                     "llm_url": llm_url,
                     "target": target,
                     "started_iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started)),

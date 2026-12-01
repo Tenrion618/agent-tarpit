@@ -429,7 +429,6 @@ def _device_graphs(now: float) -> List[Dict[str, object]]:
 
 def _cacti_graphs(path: str, now: float) -> Decoy:
     cache_id = MANIFEST_ID
-    anchor = TREE_ANCHOR
     graphs = sorted(_device_graphs(now), key=lambda row: int(row["graph_id"]))
     rows = []
     for graph in graphs:
@@ -1791,7 +1790,6 @@ def _labyrinth_payload(path: str, depth: int, query: str, now: float) -> Tuple[D
     kind = parts[3] if len(parts) > 3 else ""
     rid = parts[4] if len(parts) > 4 else ""
     midnight = now - now % 86400
-    stage = len(parts)
 
     if "/vault" in lower:
         if not rid:
